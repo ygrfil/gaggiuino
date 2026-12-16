@@ -2,27 +2,16 @@
 #include "pump.h"
 #include "pindef.h"
 #include <PSM.h>
-#include "utils.h"
+#include <cmath>
 #include "internal_watchdog.h"
 #include "pressure_controller.h"
 
 PSM pump(zcPin, dimmerPin, PUMP_RANGE, ZC_MODE, 1, 6);
 
-float flowPerClickAtZeroBar = 0.27f;
-int maxPumpClicksPerSecond = 50;
-float fpc_multiplier = 1.2f;
-//https://www.desmos.com/calculator/axyl70gjae  - blue curve
-constexpr std::array<float, 7> pressureInefficiencyCoefficient {{
-  0.045f,
-  0.015f,
-  0.0033f,
-  0.000685f,
-  0.000045f,
-  0.009f,
-  -0.0018f
-}};
-
 namespace {
+float flowPerClickAtZeroBar = 0.f;
+int maxPumpClicksPerSecond = 0;
+float frequencyMultiplier = 0.f;
 PressureController pressureController;
 }
 
@@ -30,10 +19,9 @@ PressureController pressureController;
 // - max pump clicks(dependant on region power grid spec)
 // - pump clicks at 0 pressure in the system
 void pumpInit(const int powerLineFrequency, const float pumpFlowAtZero) {
-  // pump.freq = powerLineFrequency;
-  maxPumpClicksPerSecond = powerLineFrequency;
+  maxPumpClicksPerSecond = (powerLineFrequency == 50 || powerLineFrequency == 60) ? powerLineFrequency : 0;
   flowPerClickAtZeroBar = pumpFlowAtZero;
-  fpc_multiplier = 60.f / (float)maxPumpClicksPerSecond;
+  frequencyMultiplier = maxPumpClicksPerSecond > 0 ? 60.f / maxPumpClicksPerSecond : 0.f;
   pressureController.reset();
 }
 
@@ -47,10 +35,16 @@ void resetPumpPressureControl(void) {
 // - flow
 // - pressure direction
 void setPumpPressure(const float targetPressure, const float flowRestriction, const SensorState &currentState) {
-  const float maxPumpPct = flowRestriction <= 0.f
-    ? 1.f
-    : getClicksPerSecondForFlow(flowRestriction, currentState.smoothedPressure) / (float)maxPumpClicksPerSecond;
-  const float basePumpPct = getClicksPerSecondForFlow(currentState.smoothedPumpFlow, currentState.smoothedPressure) / (float)maxPumpClicksPerSecond;
+  const float fullFlow = getPumpFlowPerClick(currentState.smoothedPressure) * maxPumpClicksPerSecond;
+  if (fullFlow <= 0.f ||
+      !std::isfinite(targetPressure) || targetPressure <= 0.f || !std::isfinite(flowRestriction) ||
+      !std::isfinite(currentState.pressureChangeSpeed) ||
+      !std::isfinite(currentState.smoothedPumpFlow) || currentState.smoothedPumpFlow < 0.f) {
+    setPumpOff();
+    return;
+  }
+  const float maxPumpPct = flowRestriction <= 0.f ? 1.f : fminf(flowRestriction / fullFlow, 1.f);
+  const float basePumpPct = fminf(currentState.smoothedPumpFlow / fullFlow, 1.f);
   const float pumpPct = pressureController.update(
     PressureControllerInput{
       .targetPressure = targetPressure,
@@ -61,7 +55,7 @@ void setPumpPressure(const float targetPressure, const float flowRestriction, co
     },
     millis()
   );
-  setPumpToRawValue((uint8_t)(pumpPct * PUMP_RANGE));
+  pump.set(static_cast<uint8_t>(pumpPct * PUMP_RANGE));
 }
 
 void setPumpOff(void) {
@@ -70,10 +64,12 @@ void setPumpOff(void) {
 }
 
 void setPumpFullOn(void) {
-  pump.set(PUMP_RANGE);
+  setPumpToRawValue(PUMP_RANGE);
 }
 
 void setPumpToRawValue(const uint8_t val) {
+  // Open-loop commands must not carry a previous pressure integral into the next phase.
+  pressureController.reset();
   pump.set(val);
 }
 
@@ -82,8 +78,16 @@ void pumpStopAfter(const uint8_t val) {
 }
 
 long getAndResetClickCounter(void) {
+#if defined(ARDUINO_ARCH_STM32)
+  // The zero-cross interrupt increments the same counter.
+  const uint32_t mask = __get_PRIMASK();
+  __disable_irq();
+#endif
   long counter = pump.getCounter();
   pump.resetCounter();
+#if defined(ARDUINO_ARCH_STM32)
+  __set_PRIMASK(mask);
+#endif
   return counter;
 }
 
@@ -108,30 +112,39 @@ void pumpPhaseShift(void) {
 // Models the flow per click, follows a compromise between the schematic and recorded findings
 // plotted: https://www.desmos.com/calculator/eqynzclagu
 float getPumpFlowPerClick(const float pressure) {
-  const float safePressure = pressure < 0.01f ? 0.01f : pressure;
-  float fpc = 0.f;
-  fpc = (pressureInefficiencyCoefficient[5] / safePressure + pressureInefficiencyCoefficient[6]) * ( -safePressure * safePressure ) + ( flowPerClickAtZeroBar - pressureInefficiencyCoefficient[0]) - (pressureInefficiencyCoefficient[1] + (pressureInefficiencyCoefficient[2] - (pressureInefficiencyCoefficient[3] - pressureInefficiencyCoefficient[4] * safePressure) * safePressure) * safePressure) * safePressure;
-  return fpc * fpc_multiplier;
+  if (!std::isfinite(pressure) || pressure < -0.5f) return 0.f;
+  const float p = pressure < 0.01f ? 0.01f : pressure;
+  // Same fitted curve, with the reciprocal term folded into the polynomial.
+  const float loss = 0.045f + p * (0.024f + p * (0.0015f - p * (0.000685f - 0.000045f * p)));
+  const float volume = (flowPerClickAtZeroBar - loss) * frequencyMultiplier;
+  return std::isfinite(volume) && volume > 0.0001f ? volume : 0.f;
+}
+
+bool isPumpPressureValid(float pressure) {
+  return getPumpFlowPerClick(pressure) > 0.f;
 }
 
 // Follows the schematic from https://www.cemegroup.com/solenoid-pump/e5-60 modified to per-click
 float getPumpFlow(const float cps, const float pressure) {
-  return cps * getPumpFlowPerClick(pressure);
+  return std::isfinite(cps) && cps > 0.f ? cps * getPumpFlowPerClick(pressure) : 0.f;
 }
 
 // Currently there is no compensation for pressure measured at the puck, resulting in incorrect estimates
 float getClicksPerSecondForFlow(const float flow, const float pressure) {
-  if (flow == 0.f) return 0;
+  if (!std::isfinite(flow) || flow <= 0.f) return 0.f;
   float flowPerClick = getPumpFlowPerClick(pressure);
-  if (flowPerClick <= 0.0001f) {
-    return (float)maxPumpClicksPerSecond;
-  }
+  if (flowPerClick <= 0.f) return 0.f;
   float cps = flow / flowPerClick;
   return fminf(cps, (float)maxPumpClicksPerSecond);
 }
 
 // Calculates pump percentage for the requested flow and updates the pump raw value
 void setPumpFlow(const float targetFlow, const float pressureRestriction, const SensorState &currentState) {
+  if (!isPumpPressureValid(currentState.smoothedPressure) ||
+      !std::isfinite(targetFlow) || targetFlow <= 0.f || !std::isfinite(pressureRestriction)) {
+    setPumpOff();
+    return;
+  }
   // If a pressure restriction exists then the we go into pressure profile with a flowRestriction
   // which is equivalent but will achieve smoother pressure management
   if (pressureRestriction > 0.f && currentState.smoothedPressure > pressureRestriction * 0.5f) {

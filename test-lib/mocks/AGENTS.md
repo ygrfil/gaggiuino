@@ -10,6 +10,7 @@
 
 - Keep mock public APIs compatible with the production libraries referenced by firmware code.
 - Do not add behavior that makes native tests pass while contradicting realistic call order or value semantics.
+- The ADS1015 mock exposes connection and conversion data. The PSM mock records commanded power. Keep heater and valve pins distinct for output assertions.
 
 # Work Guidance
 

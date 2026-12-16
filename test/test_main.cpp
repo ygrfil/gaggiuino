@@ -5,6 +5,11 @@
 #include "./tests/test_pressure_controller.cpp"
 #include "./tests/test_pressure_profiler.cpp"
 #include "./tests/test_pump.cpp"
+#include "./tests/test_predictive_weight.cpp"
+#include "./tests/test_temperature_control.cpp"
+#include "./tests/test_pressure_sensor.cpp"
+#include "./tests/test_lcd.cpp"
+#include "./tests/test_machine_control.cpp"
 #include "./tests/test_profile_serializer.cpp"
 
 int main(int argc, char **argv) {
@@ -15,6 +20,11 @@ int main(int argc, char **argv) {
     runAllPressureControllerTests();
     runAllPressureProfilerTests();
     runAllPumpTests();
+    runAllPredictiveWeightTests();
+    runAllTemperatureControlTests();
+    runAllPressureSensorTests();
+    runAllLcdTests();
+    runAllMachineControlTests();
     runAllProfileSerializerTests();
-    UNITY_END();
+    return UNITY_END();
 }

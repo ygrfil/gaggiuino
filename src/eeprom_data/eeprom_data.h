@@ -4,41 +4,11 @@
 
 #include <Arduino.h>
 
-/**
-* NOTE: changing these constants requires:
-*        - bumping the version number! the serialized data will have
-*          a different layout to accommodate more array elements
-*          or longer strings
-*        - hardcoding the current value in the archived version and
-*          its upgrade function, to ensure loading that version
-*          deserializes correctly
-*/
+// v13 and v14 share this exact payload layout. Archive the old layout and
+// update eeprom_metadata.h and migration tests before changing any fields.
 #define MAX_PROFILES 5
 #define PROFILE_NAME_LENGTH 25
 
-/**
-* current data version definition below
-*
-* changing the schema requires bumping version number. this forces a schema update
-* on boards with a lower version after flash. to make this graceful for users:
-* - archive the current version in its corresponding header in legacy/
-* - in that header, make sure to register the upgrade function for
-*   the loader to pick it up
-* - bump up the version in eeprom_metadata.h
-* - make schema changes
-*
-* adding fields to data below shouldn't require changes to legacy upgrade
-* functions - they just won't populate the new field, and it will use
-* default value.
-*
-* removing fields might require deleting assignments in existing legacy
-* functions that reference them. this will pop up as a compile time failure
-*/
-
-/**
-* Version 10:
-* - Add multiple brew profiles
-*/
 struct eepromValues_t {
   uint16_t steamSetPoint;
   uint16_t offsetTemp;
@@ -126,7 +96,7 @@ struct eepromValues_t {
 };
 
 void eepromInit(void);
-bool eepromWrite(eepromValues_t);
+bool eepromWrite(const eepromValues_t &values);
 struct eepromValues_t eepromGetDefaultValues(void);
 struct eepromValues_t eepromGetCurrentValues(void);
 

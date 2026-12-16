@@ -20,6 +20,7 @@ int getCPS(void);
 void pumpPhaseShift(void);
 void pumpStopAfter(const uint8_t val);
 float getPumpFlow(const float cps, const float pressure);
+bool isPumpPressureValid(float pressure);
 float getPumpFlowPerClick(const float pressure);
 float getClicksPerSecondForFlow(const float flow, const float pressure);
 void setPumpFlow(const float targetFlow, const float pressureRestriction, const SensorState &currentState);

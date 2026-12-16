@@ -1,12 +1,12 @@
-/* 09:32 15/03/2023 - change triggering comment */
-#ifndef PRESURE_SENSSOR_H
-#define PRESURE_SENSSOR_H
+#ifndef PRESSURE_SENSOR_H
+#define PRESSURE_SENSOR_H
 
-#include <Arduino.h>
+constexpr float PRESSURE_MIN_BAR = -0.5f;
+constexpr float PRESSURE_CUTOFF_BAR = 11.f;
 
-void adsInit(void);
-void i2cResetState(void);
-float getPressure(void);
-void getAdsError(void);
+// Initialize or recover only while the pump and heaters are off.
+bool adsInit(void);
+// On failure leave bar unchanged and require an explicit adsInit() retry.
+bool getPressure(float& bar);
 
 #endif

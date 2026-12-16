@@ -12,6 +12,7 @@
 
 - Add new test suites to `test_main.cpp` so PlatformIO runs them.
 - Keep tests deterministic and hardware-independent.
+- Keep standard-library bounds assertions enabled for native tests on both libc++ and libstdc++.
 - Prefer testing shared logic in `lib/Common` or isolated firmware modules rather than depending on live MCU peripherals.
 
 # Work Guidance

@@ -85,6 +85,7 @@ struct Profile {
   }
 
   void insertPhase(Phase phase, size_t index) {
+    if (index > phases.size()) return;
     phases.insert(phases.begin() + index, phase);
   }
 
@@ -96,13 +97,12 @@ struct Profile {
 class CurrentPhase {
 private:
   int index;
-  const Phase* phase;
+  Phase phase;
   const ShotSnapshot* shotSnapshotAtStart;
   unsigned long timeInPhase;
 
 public:
   CurrentPhase(int index, const Phase& phase, uint32_t timeInPhase, const ShotSnapshot& shotSnapshotAtStart);
-  CurrentPhase(const CurrentPhase& currentPhase);
 
   Phase getPhase();
   PHASE_TYPE getType();
@@ -110,15 +110,15 @@ public:
   long getTimeInPhase();
   float getTarget();
   float getRestriction();
-  void update(int index, Phase& phase, uint32_t timeInPhase);
+  void update(int index, const Phase& phase, uint32_t timeInPhase);
 };
 
 class PhaseProfiler {
 private:
   Profile& profile;
   size_t currentPhaseIdx = 0; // The index at which the profiler currently is.
-  ShotSnapshot phaseChangedSnapshot = ShotSnapshot{0, 0, 0, 0, 0, 0}; // State when the profiler move to this currentPhaseIdx
-  CurrentPhase currentPhase = CurrentPhase(0, profile.phases[0], 0, phaseChangedSnapshot);
+  ShotSnapshot phaseChangedSnapshot{};
+  CurrentPhase currentPhase{-1, Phase{}, 0, phaseChangedSnapshot};
 
 public:
   PhaseProfiler(Profile& profile);

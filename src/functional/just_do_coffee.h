@@ -11,11 +11,8 @@
 #include <Arduino.h>
 
 
-const uint32_t STEAM_TIMEOUT = 900000UL; // steam mode timeout
-const float MAX_WATER_TEMP = 105.f; // max temp allowed in hot water mode
-const float steamThreshold_ = 11.f; // max allowed pressure before heaters are disabled
-const float activeSteamPressure_ = 2.f; // DreamSteam enabling threshold.
-const float passiveSteamPressure_ = 3.f; // DreamSteam disabling threshold.
+constexpr uint32_t STEAM_TIMEOUT = 900000UL; // 15 minutes
+constexpr float MAX_WATER_TEMP = 105.f; // max temp allowed in hot water mode
 
 enum class HEATING {
   MODE_brew,

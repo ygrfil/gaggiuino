@@ -9,24 +9,31 @@ size_t ProfileSerializer::neededBufferSize(Profile& profile) const {
 }
 
 vector<uint8_t> ProfileSerializer::serializeProfile(Profile& profile) const {
-  vector<uint8_t> buffer;
-  buffer.reserve(neededBufferSize(profile));
+  vector<uint8_t> buffer(neededBufferSize(profile));
   size_t phaseCount = profile.phaseCount();
 
   memcpy(buffer.data(), &phaseCount, sizeof(phaseCount));
-  memcpy(buffer.data() + sizeof(phaseCount), profile.phases.data(), phaseCount * sizeof(Phase));
+  if (phaseCount > 0) {
+    memcpy(buffer.data() + sizeof(phaseCount), profile.phases.data(), phaseCount * sizeof(Phase));
+  }
   memcpy(buffer.data() + sizeof(phaseCount) + phaseCount * sizeof(Phase), &profile.globalStopConditions, sizeof(profile.globalStopConditions));
 
   return buffer;
 }
 
 void ProfileSerializer::deserializeProfile(vector<uint8_t>& buffer, Profile& profile) const {
+  const size_t overhead = sizeof(size_t) + sizeof(profile.globalStopConditions);
+  if (buffer.size() < overhead) return;
   size_t phaseCount;
-  memcpy(&phaseCount, buffer.data(), sizeof(profile.phaseCount()));
-  profile.phases.clear();
-  profile.phases.reserve(phaseCount);
-  memcpy(profile.phases.data(), buffer.data() + sizeof(profile.phaseCount()), phaseCount * sizeof(Phase));
-  memcpy(&profile.globalStopConditions, buffer.data() + sizeof(profile.phaseCount()) + phaseCount * sizeof(Phase), sizeof(profile.globalStopConditions));
+  memcpy(&phaseCount, buffer.data(), sizeof(phaseCount));
+  const size_t phaseBytes = buffer.size() - overhead;
+  if (phaseBytes % sizeof(Phase) != 0 || phaseCount != phaseBytes / sizeof(Phase)) return;
+
+  profile.phases.resize(phaseCount);
+  if (phaseCount > 0) {
+    memcpy(profile.phases.data(), buffer.data() + sizeof(phaseCount), phaseBytes);
+  }
+  memcpy(&profile.globalStopConditions, buffer.data() + sizeof(phaseCount) + phaseBytes, sizeof(profile.globalStopConditions));
 }
 
 //---------------------------------------------------------------------------------

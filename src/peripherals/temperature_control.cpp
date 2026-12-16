@@ -9,15 +9,6 @@ namespace {
 constexpr uint32_t HEATER_WINDOW_MS = 1000UL;
 constexpr float BREW_FULL_HEAT_DELTA = 6.f;
 constexpr float BREW_CUTOFF_DELTA = 0.8f;
-constexpr float STEAM_FULL_HEAT_DELTA = 10.f;
-constexpr float STEAM_CUTOFF_DELTA = 1.5f;
-constexpr float STEAM_PRESSURE_LIMIT = 11.f;
-
-enum class TemperatureMode {
-  IDLE,
-  BREW,
-  STEAM
-};
 
 PIDController brewController(PIDConfig{
   .kp = 12.0f,
@@ -30,38 +21,14 @@ PIDController brewController(PIDConfig{
   .derivativeAlpha = 0.35f
 });
 
-PIDController steamController(PIDConfig{
-  .kp = 9.0f,
-  .ki = 0.35f,
-  .kd = 1.5f,
-  .outputMin = 0.f,
-  .outputMax = 100.f,
-  .integralMin = -30.f,
-  .integralMax = 30.f,
-  .derivativeAlpha = 0.25f
-});
-
-TemperatureMode activeMode = TemperatureMode::IDLE;
 uint32_t heaterWindowStart = 0;
+uint32_t lastSampleMs = 0;
+float brewDutyCycle = 0.f;
+bool haveBrewSample = false;
 bool standbyEnabled = false;
 
-bool isTemperatureValid(const float temperature) {
-  return temperature > 0.f && temperature < 170.f;
-}
-
-void resetForMode(TemperatureMode newMode, float measurement) {
-  if (activeMode == newMode) {
-    return;
-  }
-
-  brewController.reset(measurement);
-  steamController.reset(measurement);
-  heaterWindowStart = millis();
-  activeMode = newMode;
-}
-
 void applyDutyCycle(const float dutyCycle, const uint32_t nowMs) {
-  if (heaterWindowStart == 0u || (nowMs - heaterWindowStart) >= HEATER_WINDOW_MS) {
+  if ((nowMs - heaterWindowStart) >= HEATER_WINDOW_MS) {
     heaterWindowStart = nowMs;
   }
 
@@ -77,16 +44,14 @@ void applyDutyCycle(const float dutyCycle, const uint32_t nowMs) {
 }
 
 void temperatureControlInit(void) {
-  heaterWindowStart = millis();
-  activeMode = TemperatureMode::IDLE;
   standbyEnabled = false;
+  temperatureControlForceOff();
 }
 
 void temperatureControlReset(void) {
   brewController.reset();
-  steamController.reset();
-  heaterWindowStart = millis();
-  activeMode = TemperatureMode::IDLE;
+  haveBrewSample = false;
+  brewDutyCycle = 0.f;
 }
 
 void temperatureControlSetStandby(bool enabled) {
@@ -96,12 +61,13 @@ void temperatureControlSetStandby(bool enabled) {
   }
 }
 
+bool temperatureControlInStandby(void) {
+  return standbyEnabled;
+}
+
 void temperatureControlForceOff(void) {
   setBoilerOff();
-  brewController.reset();
-  steamController.reset();
-  heaterWindowStart = millis();
-  activeMode = TemperatureMode::IDLE;
+  temperatureControlReset();
 }
 
 void temperatureControlApplyBrew(const eepromValues_t& runningCfg, const SensorState& currentState, const bool brewActive) {
@@ -109,52 +75,33 @@ void temperatureControlApplyBrew(const eepromValues_t& runningCfg, const SensorS
   const float setpoint = ACTIVE_PROFILE(runningCfg).setpoint + runningCfg.offsetTemp;
   const float sensorTemperature = currentState.temperature + runningCfg.offsetTemp;
 
-  if (standbyEnabled || !isTemperatureValid(sensorTemperature)) {
+  if (standbyEnabled || !isRawTemperatureValid(sensorTemperature) || !isRawTemperatureValid(setpoint)) {
     temperatureControlForceOff();
     return;
   }
 
-  resetForMode(TemperatureMode::BREW, sensorTemperature);
-
-  float dutyCycle = 0.f;
-  const float fullHeatDelta = brewActive ? BREW_FULL_HEAT_DELTA * 0.5f : BREW_FULL_HEAT_DELTA;
-
-  if (sensorTemperature <= setpoint - fullHeatDelta) {
-    dutyCycle = 100.f;
-  } else if (sensorTemperature >= setpoint + BREW_CUTOFF_DELTA) {
-    brewController.reset(sensorTemperature);
-    dutyCycle = 0.f;
-  } else {
-    dutyCycle = brewController.update(setpoint, sensorTemperature, nowMs);
-    if (!brewActive) {
-      dutyCycle *= 0.85f;
+  if (!haveBrewSample) {
+    heaterWindowStart = nowMs;
+  }
+  // Integrate and differentiate once per measurement, but switch the SSR on
+  // every loop so short pulses can end between thermocouple reads.
+  if (!haveBrewSample || currentState.temperatureSampleMs != lastSampleMs) {
+    haveBrewSample = true;
+    lastSampleMs = currentState.temperatureSampleMs;
+    const float fullHeatDelta = brewActive ? BREW_FULL_HEAT_DELTA * 0.5f : BREW_FULL_HEAT_DELTA;
+    if (sensorTemperature <= setpoint - fullHeatDelta) {
+      brewController.reset();
+      brewDutyCycle = 100.f;
+    } else if (sensorTemperature >= setpoint + BREW_CUTOFF_DELTA) {
+      brewController.reset();
+      brewDutyCycle = 0.f;
+    } else {
+      brewDutyCycle = brewController.update(setpoint, sensorTemperature, lastSampleMs);
+      if (!brewActive) {
+        brewDutyCycle *= 0.85f;
+      }
     }
   }
 
-  applyDutyCycle(dutyCycle, nowMs);
-}
-
-void temperatureControlApplySteam(const eepromValues_t& runningCfg, SensorState& currentState) {
-  const uint32_t nowMs = millis();
-  const float setpoint = runningCfg.steamSetPoint + runningCfg.offsetTemp;
-  const float sensorTemperature = currentState.temperature + runningCfg.offsetTemp;
-
-  if (standbyEnabled || !isTemperatureValid(sensorTemperature) || currentState.smoothedPressure > STEAM_PRESSURE_LIMIT) {
-    temperatureControlForceOff();
-    return;
-  }
-
-  resetForMode(TemperatureMode::STEAM, sensorTemperature);
-
-  float dutyCycle = 0.f;
-  if (sensorTemperature <= setpoint - STEAM_FULL_HEAT_DELTA) {
-    dutyCycle = 100.f;
-  } else if (sensorTemperature >= setpoint + STEAM_CUTOFF_DELTA) {
-    steamController.reset(sensorTemperature);
-    dutyCycle = 0.f;
-  } else {
-    dutyCycle = steamController.update(setpoint, sensorTemperature, nowMs);
-  }
-
-  applyDutyCycle(dutyCycle, nowMs);
+  applyDutyCycle(brewDutyCycle, nowMs);
 }

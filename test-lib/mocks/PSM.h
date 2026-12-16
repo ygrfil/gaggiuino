@@ -6,6 +6,7 @@ public:
 
   void initTimer(unsigned int freq, int timerInstance);
   void set(unsigned int value);
+  unsigned int lastValue = 0;
 
   long getCounter();
   void resetCounter();

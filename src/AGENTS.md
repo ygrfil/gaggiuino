@@ -12,10 +12,14 @@
 
 # Local Contracts
 
-- This fork targets Blackpill PCB, `SINGLE_BOARD`, `MAX31855`, 50 Hz baseline, and no runtime scales hardware.
+- This fork targets Blackpill PCB, `SINGLE_BOARD`, `MAX31855`, a 50 Hz baseline and local Serial2 display. Keep runtime scales and ESP communication excluded from the primary build.
 - Do not re-enable scale runtime paths in the primary firmware without updating README, build filters, defaults, tests, and DOX.
 - Keep `platformio.ini` build flags, source filters, and firmware assumptions in sync.
 - EEPROM layout/version changes must preserve migration intent and update tests/defaults when behavior changes.
+- Temperature fault handling must reject non-finite readings; keep the main sketch free of fast-math/Ofast assumptions so these checks remain effective.
+- Gate operation on startup completion, validated settings and fresh sensor data. Shut down before blocking settings transactions or ADC recovery.
+- Time steam and hot water independently from physical inputs. Require all switches off after an automatic stop, interrupted operation or partial release of the hot-water combination.
+- Preserve raw pressure and temperature cutoffs before dispatching any output mode, including maintenance. Keep profile and mode selection fixed during a shot.
 
 # Work Guidance
 

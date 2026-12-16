@@ -7,8 +7,8 @@
 #define PA6   1
 #define PA11  1
 #define PA12  1
-#define PA15  1
-#define PC13  1
+#define PA15  15
+#define PC13  31
 #define PC14  1
 #define PC15  1
 #define PA1   1

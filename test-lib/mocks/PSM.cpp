@@ -2,6 +2,7 @@
 PSM::PSM(unsigned char sensePin, unsigned char controlPin, unsigned int range, int mode, unsigned char divider, unsigned char interruptMinTimeDiff) {
 }
 void PSM::set(unsigned int value) {
+  lastValue = value;
 }
 long PSM::getCounter() {
   return 1;

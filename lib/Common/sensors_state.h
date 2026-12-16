@@ -2,14 +2,16 @@
 #ifndef SENSORS_STATE_H
 #define SENSORS_STATE_H
 
+#include <stdint.h>
+
 struct SensorState {
   bool brewSwitchState;
   bool steamSwitchState;
   bool hotWaterSwitchState;
-  bool isSteamForgottenON;
   bool scalesPresent;
   bool tarePending;
-  float temperature;          // °C
+  float temperature;          // °C, after the display offset
+  uint32_t temperatureSampleMs;
   /* calculated water temperature as wanted but not guaranteed
   due to boiler having a hard limit of 4ml/s heat capacity */
   float waterTemperature;     // °C
@@ -25,7 +27,7 @@ struct SensorState {
   float smoothedPumpFlow;
   float smoothedWeightFlow;
   float consideredFlow;
-  long pumpClicks;
+  float pumpClicks;           // clicks per second
   uint16_t waterLvl;
   bool tofReady;
 };

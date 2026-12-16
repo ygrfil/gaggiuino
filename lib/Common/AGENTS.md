@@ -11,6 +11,8 @@
 # Local Contracts
 
 - Keep serialized message formats compatible across STM firmware, ESP webserver firmware, and web UI consumers.
+- Validate the serialized phase count against the payload length before resizing or copying a profile.
+- An empty or completed profile has no active phase (index `-1`). Reset the profiler before starting a new shot. Time and pumped-water limits apply even before predicted output begins.
 - Controller changes must preserve deterministic behavior and be covered by native tests.
 - Avoid introducing Arduino-only dependencies into modules that are exercised by native tests.
 

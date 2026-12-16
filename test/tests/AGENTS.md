@@ -4,7 +4,7 @@
 
 # Ownership
 
-- Each `test_*.cpp` file covers a specific behavior area such as PID, pump, pressure control, profiles, or inactivity.
+- Suites cover controllers, profiles and serialization, sensor failures, switch and maintenance timers, pulse estimates, display frames and settings migration.
 
 # Local Contracts
 

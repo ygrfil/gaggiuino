@@ -1,5 +1,6 @@
 /* 09:32 15/03/2023 - change triggering comment */
 #include "profiling_phases.h"
+#include <cmath>
 
 //----------------------------------------------------------------------//
 //------------------------- ShotSnapshot -------------------------------//
@@ -46,28 +47,13 @@ bool Phase::isStopConditionReached(SensorState& currentState, uint32_t timeInSho
 //----------------------------------------------------------------------//
 //-------------------------- StopConditions ----------------------------//
 //----------------------------------------------------------------------//
-/**
-  * The method below predicts if we should already consider the condition achieved when we have a slow reaction time
-  */
-inline bool predictTargerAchieved(const float targetValue, const float currentValue, const float changeSpeed, const float reactionTime = 0.f) {
-  if (changeSpeed == 0.f) { // protecting against zero speeds
-    return currentValue == targetValue;
-  }
-
-  float remainingDose = targetValue - currentValue;
-  float secondsRemaining = remainingDose / changeSpeed; // g / (g/sec) -> sec ;
-
-  return secondsRemaining < reactionTime ? true : false;
-}
-
 bool PhaseStopConditions::isReached(SensorState& state, long timeInShot, ShotSnapshot stateAtPhaseStart) const {
   auto stopOn = this;
   uint32_t timeInPhase = timeInShot - stateAtPhaseStart.timeInShot;
-  float flow = state.weight > 0.4f ? state.smoothedWeightFlow : state.smoothedPumpFlow;
   float currentWaterPumpedInPhase = state.waterPumped - stateAtPhaseStart.waterPumped;
 
   return (stopOn->time >= 0L && timeInPhase >= static_cast<uint32_t>(stopOn->time)) ||
-    (stopOn->weight > 0.f && state.shotWeight > stopOn->weight) ||
+    (stopOn->weight > 0.f && state.shotWeight >= stopOn->weight) ||
     (stopOn->pressureAbove > 0.f && state.smoothedPressure > stopOn->pressureAbove) ||
     (stopOn->pressureBelow > 0.f && state.smoothedPressure < stopOn->pressureBelow) ||
     (stopOn->waterPumpedInPhase > 0.f && currentWaterPumpedInPhase >= stopOn->waterPumpedInPhase) ||
@@ -76,39 +62,40 @@ bool PhaseStopConditions::isReached(SensorState& state, long timeInShot, ShotSna
 }
 
 bool GlobalStopConditions::isReached(const SensorState& state, uint32_t timeInShot) {
-  if (timeInShot < 1000) { // No shot lasts less than 1 second
-    return false;
+  if ((time > 0 && timeInShot >= static_cast<uint32_t>(time)) ||
+      (waterPumped > 0.f && state.waterPumped >= waterPumped)) {
+    return true;
   }
+  if (weight <= 0.f) return false;
+  if (state.shotWeight >= weight) return true;
 
-  auto stopOn = this;
-  float flow = state.weight > 0.4f ? state.smoothedWeightFlow : state.smoothedPumpFlow;
-
-  return (stopOn->weight > 0.f && predictTargerAchieved(stopOn->weight, state.shotWeight, flow, 0.5f)) ||
-    (stopOn->waterPumped > 0.f && state.waterPumped > stopOn->waterPumped) ||
-    (stopOn->time > 0L && timeInShot >= stopOn->time);
+  // Only anticipate the half-second stop delay once output has begun.
+  const float flow = state.smoothedWeightFlow;
+  return timeInShot >= 1000 && state.shotWeight > 0.f && std::isfinite(flow) && flow > 0.f &&
+    state.shotWeight + flow * 0.5f >= weight;
 }
 
 //----------------------------------------------------------------------//
 //--------------------------- CurrentPhase -----------------------------//
 //----------------------------------------------------------------------//
-CurrentPhase::CurrentPhase(int index, const Phase& phase, uint32_t timeInPhase, const ShotSnapshot& shotSnapshotAtStart) : index(index), phase{ &phase }, timeInPhase(timeInPhase), shotSnapshotAtStart{ &shotSnapshotAtStart } {}
-CurrentPhase::CurrentPhase(const CurrentPhase& currentPhase) : index(currentPhase.index), phase{ currentPhase.phase }, timeInPhase(currentPhase.timeInPhase), shotSnapshotAtStart{ currentPhase.shotSnapshotAtStart } {}
+CurrentPhase::CurrentPhase(int index, const Phase& phase, uint32_t timeInPhase, const ShotSnapshot& shotSnapshotAtStart)
+  : index(index), phase(phase), shotSnapshotAtStart(&shotSnapshotAtStart), timeInPhase(timeInPhase) {}
 
-Phase CurrentPhase::getPhase() { return *phase; }
+Phase CurrentPhase::getPhase() { return phase; }
 
-PHASE_TYPE CurrentPhase::getType() { return phase->type; }
+PHASE_TYPE CurrentPhase::getType() { return phase.type; }
 
 int CurrentPhase::getIndex() { return index; }
 
 long CurrentPhase::getTimeInPhase() { return timeInPhase; }
 
-float CurrentPhase::getTarget() { return phase->getTarget(timeInPhase, *shotSnapshotAtStart); }
+float CurrentPhase::getTarget() { return phase.getTarget(timeInPhase, *shotSnapshotAtStart); }
 
-float CurrentPhase::getRestriction() { return phase->getRestriction(); }
+float CurrentPhase::getRestriction() { return phase.getRestriction(); }
 
-void CurrentPhase::update(int index, Phase& phase, uint32_t timeInPhase) {
+void CurrentPhase::update(int index, const Phase& phase, uint32_t timeInPhase) {
   CurrentPhase::index = index;
-  CurrentPhase::phase = &phase;
+  CurrentPhase::phase = phase;
   CurrentPhase::timeInPhase = timeInPhase;
 }
 
@@ -116,27 +103,23 @@ void CurrentPhase::update(int index, Phase& phase, uint32_t timeInPhase) {
 //-------------------------- PhaseProfiler -----------------------------//
 //----------------------------------------------------------------------//
 
-PhaseProfiler::PhaseProfiler(Profile& profile) : profile(profile) {}
+PhaseProfiler::PhaseProfiler(Profile& profile) : profile(profile) {
+  reset();
+}
 
 void PhaseProfiler::updatePhase(uint32_t timeInShot, SensorState& state) {
-  size_t phaseIdx = currentPhaseIdx;
-  uint32_t timeInPhase = timeInShot - phaseChangedSnapshot.timeInShot;
-
-  if (phaseIdx >= profile.phaseCount() || profile.globalStopConditions.isReached(state, timeInShot)) {
+  if (profile.globalStopConditions.isReached(state, timeInShot)) {
     currentPhaseIdx = profile.phaseCount();
-    currentPhase.update(currentPhaseIdx - 1, profile.phases[phaseIdx], timeInPhase);
-    return;
   }
 
-  if (!profile.phases[phaseIdx].isStopConditionReached(state, timeInShot, phaseChangedSnapshot)) {
-    currentPhase.update(phaseIdx, profile.phases[phaseIdx], timeInPhase);
-    return;
+  while (currentPhaseIdx < profile.phaseCount()) {
+    const Phase& phase = profile.phases[currentPhaseIdx];
+    currentPhase.update(currentPhaseIdx, phase, timeInShot - phaseChangedSnapshot.timeInShot);
+    if (!phase.isStopConditionReached(state, timeInShot, phaseChangedSnapshot)) return;
+    phaseChangedSnapshot = buildShotSnapshot(timeInShot, state, currentPhase);
+    ++currentPhaseIdx;
   }
-
-  currentPhase.update(phaseIdx, profile.phases[phaseIdx], timeInPhase);
-  phaseChangedSnapshot = buildShotSnapshot(timeInShot, state, currentPhase);
-  currentPhaseIdx += 1;
-  updatePhase(timeInShot, state);
+  currentPhase.update(-1, Phase{}, 0);
 }
 
 // Gets the profiling phase we should be in based on the timeInShot and the Sensors state
@@ -151,5 +134,6 @@ bool PhaseProfiler::isFinished() {
 void PhaseProfiler::reset() {
   currentPhaseIdx = 0;
   phaseChangedSnapshot = ShotSnapshot{};
-  currentPhase.update(0, profile.phases[0], 0);
+  if (profile.phases.empty()) currentPhase.update(-1, Phase{}, 0);
+  else currentPhase.update(0, profile.phases.front(), 0);
 }

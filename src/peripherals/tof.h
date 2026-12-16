@@ -2,6 +2,7 @@
 #define TOF_H
 
 #include <stdint.h> // for uint8_t
+#include <array>
 #include <Adafruit_VL53L0X.h>
 #include <movingAvg.h>
 #include "../../lib/Common/sensors_state.h"
@@ -17,43 +18,27 @@ class TOF {
     uint16_t readRangeToPct(uint16_t val);
 
   private:
-    // HardwareTimer* hw_timer;
-    // static void TimerHandler10(void);
-    uint32_t tofReading;
+    uint16_t tofReading = 0;
+    uint32_t lastReadingMs = 0;
 };
 
 TOF::TOF() {}
 
-// void TOF::TimerHandler10() {
-//   if (instance != nullptr && tof_sensor.isRangeComplete()) {
-//     TOF::tofReading = tof_sensor.readRangeResult();
-//   }
-// }
-
 void TOF::init(SensorState& sensor) {
-  #ifdef TOF_VL53L0X
-  while(!sensor.tofReady) {
-    sensor.tofReady = tof_sensor.begin(0x29, false, &Wire, Adafruit_VL53L0X::VL53L0X_SENSE_HIGH_ACCURACY);
-  }
-  tof_sensor.startRangeContinuous();
-  mvAvg.begin();
-  // Configure the hardware timer
-  // hw_timer = new HardwareTimer(TIM10);
-  // hw_timer->setCount(100000, MICROSEC_FORMAT);
-  // hw_timer->setOverflow(100000, MICROSEC_FORMAT);
-  // hw_timer->setInterruptPriority(1, 1);
-  // hw_timer->attachInterrupt(TOF::TimerHandler10); // Attach the ISR function to the timer
-
-  #endif
+  sensor.tofReady = tof_sensor.begin(0x29, false, &Wire, Adafruit_VL53L0X::VL53L0X_SENSE_HIGH_ACCURACY)
+                    && tof_sensor.startRangeContinuous();
+  if (sensor.tofReady) mvAvg.begin();
 }
 
 uint16_t TOF::readLvl() {
-  #ifdef TOF_VL53L0X
-  if(tof_sensor.isRangeComplete()) {
-    TOF::tofReading = mvAvg.reading(tof_sensor.readRangeResult());
+  if (tof_sensor.isRangeComplete()) {
+    const uint16_t range = tof_sensor.Status == VL53L0X_ERROR_NONE ? tof_sensor.readRangeResult() : 0;
+    if (!range || range == UINT16_MAX) return tofReading = 0;
+    tofReading = mvAvg.reading(range);
+    lastReadingMs = millis();
   }
-  #endif
-  return  TOF::tofReading != 0 ? readRangeToPct(TOF::tofReading) : 30u;
+  if (!tofReading || millis() - lastReadingMs >= 1000) return 0;
+  return readRangeToPct(tofReading);
 }
 
 uint16_t TOF::readRangeToPct(uint16_t val) {

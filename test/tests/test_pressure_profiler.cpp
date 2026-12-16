@@ -106,7 +106,7 @@ void test_phases_with_zero_duration_are_skipped(void) {
 
 
 void test_phases_with_weight_stop_condition(void) {
-  SensorState mockedState;
+  SensorState mockedState{};
   mockedState.shotWeight = 0.f;
   mockedState.smoothedPumpFlow = 0.f;
   mockedState.smoothedWeightFlow = 0.f;
@@ -137,7 +137,7 @@ void test_phases_with_weight_stop_condition(void) {
 }
 
 void test_phases_with_stop_conditions_and_skipped_phases() {
-  SensorState mockedState;
+  SensorState mockedState{};
   mockedState.shotWeight = 0.f;
   mockedState.smoothedPumpFlow = 0.f;
   mockedState.smoothedWeightFlow = 0.f;
@@ -186,7 +186,51 @@ void test_phases_stay_constant() {
   TEST_ASSERT_EQUAL(2, profile.phases[1].target.end);
 }
 
+void test_empty_and_finished_profiles_have_no_active_phase() {
+  SensorState sample{};
+  Profile profile;
+  PhaseProfiler profiler(profile);
+  profiler.reset();
+  profiler.updatePhase(0, sample);
+  TEST_ASSERT_TRUE(profiler.isFinished());
+  TEST_ASSERT_EQUAL(-1, profiler.getCurrentPhase().getIndex());
+
+  profile.addPhase(pressurePhase(2, 4, 100));
+  profiler.reset();
+  TEST_ASSERT_FALSE(profiler.isFinished());
+  profile.phases.reserve(profile.phases.capacity() + 1);
+  TEST_ASSERT_EQUAL_FLOAT(4.f, profiler.getCurrentPhase().getTarget());
+  profiler.updatePhase(100, sample);
+  TEST_ASSERT_TRUE(profiler.isFinished());
+  profiler.updatePhase(101, sample);
+  TEST_ASSERT_EQUAL(-1, profiler.getCurrentPhase().getIndex());
+  TEST_ASSERT_EQUAL_FLOAT(-1.f, profiler.getCurrentPhase().getTarget());
+
+  profiler.reset();
+  profile.clear();
+  profiler.updatePhase(200, sample);
+  TEST_ASSERT_TRUE(profiler.isFinished());
+  TEST_ASSERT_EQUAL(-1, profiler.getCurrentPhase().getIndex());
+}
+
+void test_global_stops_remain_independent_of_output_flow() {
+  SensorState sample{};
+  GlobalStopConditions stop{.time = 90000, .weight = 36.f};
+  sample.smoothedPumpFlow = 10.f;
+  TEST_ASSERT_FALSE(stop.isReached(sample, 89999));
+  TEST_ASSERT_TRUE(stop.isReached(sample, 90000));
+  sample.shotWeight = 36.1f;
+  TEST_ASSERT_TRUE(stop.isReached(sample, 1500));
+  sample.shotWeight = 35.f;
+  sample.smoothedWeightFlow = -1.f;
+  TEST_ASSERT_FALSE(stop.isReached(sample, 1500));
+  sample.smoothedWeightFlow = 2.f;
+  TEST_ASSERT_TRUE(stop.isReached(sample, 1500));
+}
+
 void runAllPressureProfilerTests() {
+  RUN_TEST(test_empty_and_finished_profiles_have_no_active_phase);
+  RUN_TEST(test_global_stops_remain_independent_of_output_flow);
   RUN_TEST(test_current_phase_calculation);
   RUN_TEST(test_get_pressure_for_phase);
   RUN_TEST(test_get_pressure_for_phase_with_negative_change);

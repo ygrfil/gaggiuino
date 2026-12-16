@@ -1,51 +1,62 @@
 /* 09:32 15/03/2023 - change triggering comment */
 #include "just_do_coffee.h"
 #include "../lcd/lcd.h"
-
-extern unsigned long steamTime;
+#include "../peripherals/pressure_sensor.h"
 
 namespace {
-constexpr float DREAM_STEAM_ENABLE_DELTA = 5.f;
+constexpr float DREAM_STEAM_MIN_TEMP = 110.f;
+constexpr uint8_t DREAM_STEAM_PUMP_POWER = 3;
+
+bool directModeAllowed(const SensorState &state) {
+  return !temperatureControlInStandby() &&
+         state.pressure >= PRESSURE_MIN_BAR && state.pressure < PRESSURE_CUTOFF_BAR &&
+         state.smoothedPressure >= PRESSURE_MIN_BAR && state.smoothedPressure < PRESSURE_CUTOFF_BAR;
+}
+
+void stopDirectHeating() {
+  temperatureControlForceOff();
+  setPumpOff();
+  setSteamBoilerRelayOff();
+  setSteamValveRelayOff();
+  lcdTargetState((int)HEATING::MODE_brew);
+}
 }
 
 void justDoCoffee(const eepromValues_t &runningCfg, const SensorState &currentState, const bool brewActive) {
-  lcdTargetState((int)HEATING::MODE_brew); // setting the target mode to "brew temp"
-  temperatureControlApplyBrew(runningCfg, currentState, brewActive);
-  if (brewActive || !currentState.brewSwitchState) { // keep steam boiler supply valve open while steaming/descale only
-    setSteamValveRelayOff();
-  }
+  setSteamValveRelayOff();
   setSteamBoilerRelayOff();
+  temperatureControlApplyBrew(runningCfg, currentState, brewActive);
+  lcdTargetState((int)HEATING::MODE_brew);
 }
 
 //#############################################################################################
 //################################____STEAM_POWER_CONTROL____##################################
 //#############################################################################################
 void steamCtrl(const eepromValues_t &runningCfg, SensorState &currentState) {
-  lcdTargetState((int)HEATING::MODE_steam);
+  const float steamTempSetPoint = runningCfg.steamSetPoint + runningCfg.offsetTemp;
+  const float sensorTemperature = currentState.temperature + runningCfg.offsetTemp;
 
   closeValve();
 
-  if (currentState.temperature <= 0.f || currentState.temperature >= 170.f) {
-    temperatureControlForceOff();
-    setSteamBoilerRelayOff();
-    setSteamValveRelayOff();
-    setPumpOff();
+  if (!currentState.steamSwitchState || currentState.hotWaterSwitchState || !directModeAllowed(currentState) ||
+      !isRawTemperatureValid(sensorTemperature) || !isRawTemperatureValid(steamTempSetPoint)) {
+    stopDirectHeating();
     return;
   }
-  if (currentState.smoothedPressure > steamThreshold_) {
-    temperatureControlForceOff();
+
+  temperatureControlReset();
+  setSteamValveRelayOn();
+  if (sensorTemperature >= steamTempSetPoint) {
+    setBoilerOff();
     setSteamBoilerRelayOff();
-    setSteamValveRelayOff();
     setPumpOff();
   } else {
-    temperatureControlApplySteam(runningCfg, currentState);
-    setSteamValveRelayOn();
     setSteamBoilerRelayOn();
-#ifndef DREAM_STEAM_DISABLED // disabled for bigger boilers which have no  need of adding water during steaming
-    const float steamTempSetPoint = runningCfg.steamSetPoint + runningCfg.offsetTemp;
-    const float sensorTemperature = currentState.temperature + runningCfg.offsetTemp;
-    if (sensorTemperature >= steamTempSetPoint - DREAM_STEAM_ENABLE_DELTA && currentState.smoothedPressure < activeSteamPressure_) {
-      setPumpToRawValue(3);
+    setBoilerOn();
+#ifndef DREAM_STEAM_DISABLED
+    // Refill only during heating. Trapped brew pressure cannot indicate demand.
+    if (sensorTemperature >= DREAM_STEAM_MIN_TEMP) {
+      setPumpToRawValue(DREAM_STEAM_PUMP_POWER);
     } else {
       setPumpOff();
     }
@@ -54,20 +65,25 @@ void steamCtrl(const eepromValues_t &runningCfg, SensorState &currentState) {
 #endif
   }
 
-  /*In case steam is forgotten ON for more than 15 min*/
-  if (currentState.smoothedPressure > passiveSteamPressure_) {
-    currentState.isSteamForgottenON = millis() - steamTime >= STEAM_TIMEOUT;
-  } else steamTime = millis();
+  lcdTargetState((int)HEATING::MODE_steam);
 }
 
-/*Water mode and all that*/
 void hotWaterMode(const SensorState &currentState) {
-  temperatureControlReset();
   closeValve();
+  if (!currentState.hotWaterSwitchState || !directModeAllowed(currentState) ||
+      !std::isfinite(currentState.temperature) || currentState.temperature <= 0.f ||
+      currentState.temperature >= MAX_SENSOR_TEMP) {
+    stopDirectHeating();
+    return;
+  }
+  temperatureControlReset();
+  setSteamValveRelayOff();
+  setSteamBoilerRelayOff();
   setPumpToRawValue(80);
   if (currentState.temperature < MAX_WATER_TEMP) {
     setBoilerOn();
   } else {
     setBoilerOff();
   }
+  lcdTargetState((int)HEATING::MODE_brew);
 }
