@@ -1,0 +1,19 @@
+/* 09:32 15/03/2023 - change triggering comment */
+#ifndef THERMOCOUPLE_H
+#define THERMOCOUPLE_H
+
+#include "pindef.h"
+
+#include <Adafruit_MAX31855.h>
+SPIClass thermoSPI(thermoDI, thermoDO, thermoCLK);
+Adafruit_MAX31855 thermocouple(thermoCS, &thermoSPI);
+
+static inline void thermocoupleInit(void) {
+  thermocouple.begin();
+}
+
+static inline float thermocoupleRead(void) {
+  return thermocouple.readCelsius();
+}
+
+#endif
