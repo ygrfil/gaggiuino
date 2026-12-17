@@ -12,12 +12,32 @@ class PredictiveWeight {
 private:
   bool outputFlowStarted = false;
   bool isForceStarted = false;
-  bool preinfusionTargetReached = false;
+  float preinfusionPeak = 0.f;
   float puckResistance = 0.f;
+  float previousPulseFlow = 0.f;
+  uint32_t sincePulseMs = 0;
 
 public:
   bool isOutputFlow() const {
     return outputFlowStarted;
+  }
+
+  // Pressure is sampled faster than flow. A brief peak can start the soak
+  // between two pulse counts, before the next weight update.
+  void observePressure(const SensorState& state) {
+    const float pressure = state.controlPressure();
+    if (pressure > preinfusionPeak) preinfusionPeak = pressure;
+  }
+
+  // Compare flow on the same samples as puck resistance. At low duty,
+  // comparing every pulse against an empty window looks like acceleration.
+  float flowChangeSpeed(float smoothedFlow, long clicks, uint32_t elapsedMs) {
+    sincePulseMs += elapsedMs;
+    if (clicks <= 0 || !sincePulseMs) return 0.f;
+    const float change = (smoothedFlow - previousPulseFlow) * 1000.f / sincePulseMs;
+    previousPulseFlow = smoothedFlow;
+    sincePulseMs = 0;
+    return change;
   }
 
   void update(const SensorState& state, CurrentPhase& phase, const eepromValues_t& cfg, bool manual = false) {
@@ -39,8 +59,8 @@ public:
       const auto soakTime = flowPreinfusion ? profile.soakTimeFlow : profile.soakTimePressure;
       const float target = flowPreinfusion ? profile.preinfusionFlowPressureTarget : profile.preinfusionBar;
       if (profile.preinfusionState && profile.soakState && soakTime > 0 && target > 0.f) {
-        if (state.smoothedPressure >= target) preinfusionTargetReached = true;
-        if (preinfusionTargetReached && target - state.smoothedPressure > 1.f) outputFlowStarted = true;
+        observePressure(state);
+        if (preinfusionPeak >= target && target - state.controlPressure() > 1.f) outputFlowStarted = true;
         return;
       }
     }
@@ -80,9 +100,11 @@ public:
 
   void reset() {
     puckResistance = 0.f;
+    previousPulseFlow = 0.f;
+    sincePulseMs = 0;
     isForceStarted = false;
     outputFlowStarted = false;
-    preinfusionTargetReached = false;
+    preinfusionPeak = 0.f;
   }
 };
 

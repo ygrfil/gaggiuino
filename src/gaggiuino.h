@@ -31,11 +31,12 @@
 
 // Define some const values
 #define GET_KTYPE_READ_EVERY    100 // MAX31855 maximum conversion time in ms
-#define GET_PRESSURE_READ_EVERY 10 // Pressure refresh interval (ms)
 #define REFRESH_SCREEN_EVERY    150 // Screen refresh interval (ms)
 #define REFRESH_FLOW_EVERY      50 // Flow refresh interval (ms)
 #define MACHINE_STANDBY_TIMEOUT_MS 1500000UL // 25 min heater standby
 #define MIN_WATER_LVL           10u // Min allowable tank water lvl
+
+enum class PressureUpdate { UNCHANGED, FRESH, RETRYABLE_FAULT };
 
 enum class OPERATION_MODES {
   OPMODE_straight9Bar,

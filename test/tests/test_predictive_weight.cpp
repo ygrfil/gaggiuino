@@ -1,4 +1,5 @@
 #include <unity.h>
+#include "../../src/eeprom_data/default_profiles.h"
 #include "../../src/functional/predictive_weight.h"
 #include "../../src/peripherals/pump.h"
 
@@ -88,6 +89,31 @@ void test_manual_flow_is_independent_of_selected_profile() {
   preInfusionFinishedPhaseIdx = 0;
 }
 
+void test_preinfusion_peak_between_flow_samples_counts_only_after_pressure_drops() {
+  auto cfg = getEepromDefaults();
+  cfg.activeProfile = 3;
+  const float cap = ACTIVE_PROFILE(cfg).preinfusionFlowPressureTarget;
+  Profile profile;
+  profile.addPhase({PHASE_TYPE::PHASE_TYPE_PRESSURE, Transition(-1.f), -1.f, {}});
+  PhaseProfiler profiler(profile);
+  preInfusionFinishedPhaseIdx = 1;
+  SensorState sample{};
+  sample.smoothedPressure = 0.5f;
+  sample.pressure = cap;
+  PredictiveWeight estimate;
+  estimate.observePressure(sample);
+  sample.pressure -= 0.5f; // A lagging filter alone is not a pressure drop.
+  estimate.update(sample, profiler.getCurrentPhase(), cfg);
+  TEST_ASSERT_FALSE(estimate.isOutputFlow());
+  sample.pressure = cap - 1.1f;
+  estimate.update(sample, profiler.getCurrentPhase(), cfg);
+  TEST_ASSERT_TRUE(estimate.isOutputFlow());
+  estimate.reset();
+  estimate.update(sample, profiler.getCurrentPhase(), cfg);
+  TEST_ASSERT_FALSE(estimate.isOutputFlow());
+  preInfusionFinishedPhaseIdx = 0;
+}
+
 void test_predictive_weight_counts_each_pulse_once() {
   pumpInit(50, 0.2225f);
   SensorState sample{};
@@ -120,9 +146,42 @@ void test_predictive_weight_counts_each_pulse_once() {
   TEST_ASSERT_EQUAL_FLOAT(0.f, sample.weightFlow);
 }
 
+void test_sparse_pulses_allow_steady_pressure_output_without_counting_empty_windows() {
+  auto cfg = getEepromDefaults();
+  cfg.activeProfile = 4;
+  Profile profile;
+  profile.addPhase({PHASE_TYPE::PHASE_TYPE_PRESSURE, Transition(6.f), 2.f, {}});
+  PhaseProfiler profiler(profile);
+  PredictiveWeight estimate;
+  SensorState sample{};
+  sample.pressure = sample.smoothedPressure = 6.f;
+  auto sampleFlow = [&](float flow, long clicks) {
+    sample.pumpClicks = clicks * 20.f;
+    sample.smoothedPumpFlow = flow;
+    sample.pumpFlowChangeSpeed = estimate.flowChangeSpeed(flow, clicks, 50);
+    estimate.update(sample, profiler.getCurrentPhase(), cfg);
+  };
+  sampleFlow(0.6f, 1);
+  TEST_ASSERT_FALSE(estimate.isOutputFlow());
+  sampleFlow(0.53f, 0);
+  sampleFlow(0.46f, 0);
+  TEST_ASSERT_FALSE(estimate.isOutputFlow());
+  sampleFlow(0.63f, 1);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.2f, sample.pumpFlowChangeSpeed);
+  TEST_ASSERT_TRUE(estimate.isOutputFlow());
+
+  estimate.reset();
+  sampleFlow(0.6f, 1);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 12.f, sample.pumpFlowChangeSpeed);
+  sampleFlow(1.0f, 1);
+  TEST_ASSERT_FALSE(estimate.isOutputFlow());
+}
+
 void runAllPredictiveWeightTests() {
   RUN_TEST(test_predictive_weight_waits_for_valid_steady_flow);
   RUN_TEST(test_predictive_weight_tracks_flow_preinfusion_into_pressure_soak);
+  RUN_TEST(test_preinfusion_peak_between_flow_samples_counts_only_after_pressure_drops);
   RUN_TEST(test_manual_flow_is_independent_of_selected_profile);
   RUN_TEST(test_predictive_weight_counts_each_pulse_once);
+  RUN_TEST(test_sparse_pulses_allow_steady_pressure_output_without_counting_empty_windows);
 }

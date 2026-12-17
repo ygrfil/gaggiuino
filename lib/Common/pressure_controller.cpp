@@ -25,6 +25,16 @@ float PressureController::update(const PressureControllerInput& input, uint32_t 
     return 0.f;
   }
 
+  // Cut immediately, even on the first update or within the same millisecond.
+  // Stay initialized so a lingering flow estimate cannot restart at full duty.
+  if (input.currentPressure >= input.targetPressure) {
+    integral_ = 0.f;
+    lastOutput_ = 0.f;
+    lastUpdateMs_ = nowMs;
+    initialized_ = true;
+    return 0.f;
+  }
+
   const float maxPumpPct = clampf(input.maxPumpPct, config_.outputMin, config_.outputMax);
   const float basePumpPct = clampf(input.basePumpPct, config_.outputMin, maxPumpPct);
   const float error = input.targetPressure - input.currentPressure;
@@ -42,6 +52,8 @@ float PressureController::update(const PressureControllerInput& input, uint32_t 
 
   const uint32_t elapsedMs = nowMs - lastUpdateMs_;
   if (elapsedMs == 0u) {
+    // A phase or slider change can lower the flow cap between clock ticks.
+    if (lastOutput_ > maxPumpPct) lastOutput_ = maxPumpPct;
     return lastOutput_;
   }
 
@@ -61,18 +73,12 @@ float PressureController::update(const PressureControllerInput& input, uint32_t 
     rawOutput = rawOutput > lastOutput_ ? lastOutput_ : rawOutput;
   }
 
-  float clampedOutput = clampf(rawOutput, config_.outputMin, maxPumpPct);
-  const bool saturatedHigh = rawOutput > maxPumpPct;
-  const bool saturatedLow = rawOutput < config_.outputMin;
-  const bool antiWindupAllowsUpdate =
-    (!saturatedHigh && !saturatedLow) ||
-    (saturatedHigh && error < 0.f) ||
-    (saturatedLow && error > 0.f);
-
-  if (antiWindupAllowsUpdate) {
+  // The error is positive below target. Avoid winding up against the flow cap.
+  if (rawOutput <= maxPumpPct) {
     integral_ = proposedIntegral;
   }
 
+  float clampedOutput = clampf(rawOutput, config_.outputMin, maxPumpPct);
   const float maxStep = config_.slewRatePerSecond * dt;
   if (clampedOutput > lastOutput_ + maxStep) {
     clampedOutput = lastOutput_ + maxStep;

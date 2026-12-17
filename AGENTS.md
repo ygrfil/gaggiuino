@@ -80,6 +80,9 @@ When the user requests a durable behavior change, record it here or in the relev
 
 - Use the latest stable versions of dependencies, libraries, frameworks, and tools when making dependency or tooling changes.
 - Prefer actively maintained technologies and avoid deprecated APIs or legacy approaches unless project constraints require them.
+- Preserve Gen 2 signed ADC acceptance, Kalman filtering, transient I²C recovery and startup fill completion. Do not reintroduce count range rejection.
+- Start each stage from the owner's working default `Blackpill-Gen2-pressure-c59cb2d7.bin` (SHA-256 `c59cb2d728b381f4f36bf46b02de94b21c75a6ec8e3f3a068f7799a6534aff0e`). Keep this reference unchanged. Add only requested changes, retain the original touchscreen unless requested, identify builds by SHA-256 and compare startup, pressure ADC and boiler fill with this baseline.
+- For display-only fixes, verify the baseline against the owner's working binary and keep the build separate from unrelated firmware changes. Limit changes to displayed values and compare startup and fill behavior with the baseline.
 
 ## Child DOX Index
 
@@ -88,9 +91,9 @@ When the user requests a durable behavior change, record it here or in the relev
 - `lcd-hmi/AGENTS.md` - editable Nextion/TJC HMI source files.
 - `lib/AGENTS.md` - shared PlatformIO libraries; delegates common controller/protocol code to `lib/Common/AGENTS.md`.
 - `scales-calibration/AGENTS.md` - standalone scale calibration sketch and display binaries.
-- `scripts/AGENTS.md` - PlatformIO helper scripts and SD/filesystem packaging utilities.
-- `src/AGENTS.md` - primary STM32 Blackpill firmware; delegates domain folders to child DOX files.
-- `test/AGENTS.md` - native Unity test entrypoint, test suites, and test helpers.
+- `scripts/AGENTS.md` - PlatformIO helpers, SD/filesystem packaging and Mac USB log capture.
+- `src/AGENTS.md` - primary STM32 Blackpill firmware and isolated bench diagnostics, with domain folders delegated to child DOX files.
+- `test/AGENTS.md` - native Unity tests, test helpers and the offline Gen 2 pressure and fill comparison.
 - `test-lib/AGENTS.md` - mocked Arduino and hardware libraries used by native tests.
 - `uart-esp/AGENTS.md` - standalone ESP UART diagnostic sketch.
 - `uart-stm/AGENTS.md` - standalone STM UART diagnostic sketch.

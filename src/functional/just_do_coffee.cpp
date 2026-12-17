@@ -1,5 +1,6 @@
 /* 09:32 15/03/2023 - change triggering comment */
 #include "just_do_coffee.h"
+#include <cmath>
 #include "../lcd/lcd.h"
 #include "../peripherals/pressure_sensor.h"
 
@@ -9,8 +10,8 @@ constexpr uint8_t DREAM_STEAM_PUMP_POWER = 3;
 
 bool directModeAllowed(const SensorState &state) {
   return !temperatureControlInStandby() &&
-         state.pressure >= PRESSURE_MIN_BAR && state.pressure < PRESSURE_CUTOFF_BAR &&
-         state.smoothedPressure >= PRESSURE_MIN_BAR && state.smoothedPressure < PRESSURE_CUTOFF_BAR;
+         std::isfinite(state.pressure) && state.pressure < PRESSURE_CUTOFF_BAR &&
+         std::isfinite(state.smoothedPressure) && state.smoothedPressure < PRESSURE_CUTOFF_BAR;
 }
 
 void stopDirectHeating() {

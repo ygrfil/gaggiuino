@@ -12,6 +12,7 @@
 
 - Any incompatible persisted settings change requires an intentional EEPROM version decision.
 - v14 checks the header and settings with CRC-32. Validate before applying or saving, and verify flash before reporting success.
+- Default page and profile saves, migration and reset use `eepromWrite`. The experimental `eepromSaveIfChanged` helper is tested separately.
 - v13 has the same payload and a metadata XOR. Migrate valid settings and calibration, updating only unchanged stock profiles. Reset invalid or unsupported records to defaults.
 - Zero disables optional profile exits. The stock Rao soak runs for eight seconds.
 - Default profile changes must be validated against serializer/profile tests.

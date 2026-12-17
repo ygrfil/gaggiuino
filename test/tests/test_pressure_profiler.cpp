@@ -2,6 +2,7 @@
 #include <profiling_phases.h>
 #include <sensors_state.h>
 #include <../../src/eeprom_data/eeprom_data.h>
+#include "../../src/eeprom_data/default_profiles.h"
 #include <utils.h>
 
 Phase pressurePhase(float start, float end, long time) {
@@ -228,7 +229,38 @@ void test_global_stops_remain_independent_of_output_flow() {
   TEST_ASSERT_TRUE(stop.isReached(sample, 1500));
 }
 
+void test_preinfusion_exit_and_soak_agree_when_filtered_pressure_lags() {
+  for (int id : {0, 3}) {
+    const auto& p = defaultsProfile[id];
+    const float cap = p.preinfusionFlowPressureTarget;
+    Profile profile;
+    profile.addPhase({PHASE_TYPE::PHASE_TYPE_FLOW, Transition(p.preinfusionFlowVol), cap,
+                      {.time = p.preinfusionFlowTime * 1000, .pressureAbove = cap}});
+    profile.addPhase({PHASE_TYPE::PHASE_TYPE_PRESSURE, Transition(-1.f), -1.f,
+                      {.time = p.soakTimeFlow * 1000, .pressureBelow = p.soakBelowPressure}});
+    PhaseProfiler profiler(profile);
+    SensorState sample{};
+    sample.pressure = cap - 0.1f;
+    sample.smoothedPressure = 0.5f;
+    profiler.updatePhase(1000, sample);
+    TEST_ASSERT_EQUAL(0, profiler.getCurrentPhase().getIndex());
+    sample.pressure = cap;
+    profiler.updatePhase(1010, sample);
+    TEST_ASSERT_EQUAL(1, profiler.getCurrentPhase().getIndex());
+    sample.smoothedPressure = cap;
+    sample.pressure = 0.5f;
+    profiler.updatePhase(1100, sample);
+    TEST_ASSERT_EQUAL(1, profiler.getCurrentPhase().getIndex());
+    sample.smoothedPressure = 0.5f;
+    profiler.updatePhase(1200, sample);
+    TEST_ASSERT_EQUAL(p.soakBelowPressure > 0.f, profiler.isFinished());
+    profiler.updatePhase(1010 + p.soakTimeFlow * 1000, sample);
+    TEST_ASSERT_TRUE(profiler.isFinished());
+  }
+}
+
 void runAllPressureProfilerTests() {
+  RUN_TEST(test_preinfusion_exit_and_soak_agree_when_filtered_pressure_lags);
   RUN_TEST(test_empty_and_finished_profiles_have_no_active_phase);
   RUN_TEST(test_global_stops_remain_independent_of_output_flow);
   RUN_TEST(test_current_phase_calculation);

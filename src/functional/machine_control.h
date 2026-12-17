@@ -2,10 +2,74 @@
 #define MACHINE_CONTROL_H
 
 #include <stdint.h>
+#include "../eeprom_data/eeprom_data.h"
+#include "pressure_controller.h"
 
 constexpr uint32_t MAX_EXTRACTION_MS = 120000;
 constexpr uint32_t MAX_HOT_WATER_MS = 120000;
 constexpr uint32_t SENSOR_STALE_MS = 250;
+constexpr uint32_t SWITCH_RELEASE_MS = 50;
+constexpr uint32_t STARTUP_DELAY_MS = 3000;
+
+// One good reading alone cannot restart a paused fill.
+class PressureRecovery {
+  uint32_t since = 0, lastSample = 0;
+  uint32_t interval = STARTUP_DELAY_MS;
+  bool pending = false;
+  bool qualifying = false;
+public:
+  void begin(bool pausedFill = false) {
+    interval = pausedFill ? SENSOR_STALE_MS : STARTUP_DELAY_MS;
+    qualifying = false;
+    pending = true;
+  }
+
+  // Automatic startup filling is open-loop. Do not start it against the
+  // brew ceiling, even if the global cutoff has just cleared.
+  bool checkStartupPressure(float raw, float filtered) {
+    if (raw < MAX_BREW_PRESSURE_BAR && filtered < MAX_BREW_PRESSURE_BAR) return true;
+    begin();
+    return false;
+  }
+
+  bool waiting(uint32_t now, bool interrupted, bool newSample) {
+    if (!pending) return false;
+    if (interrupted) qualifying = false;
+    else if (newSample) {
+      if (!qualifying || now - lastSample >= SENSOR_STALE_MS) since = now;
+      lastSample = now;
+      qualifying = true;
+      if (now - since >= interval) pending = false;
+    }
+    return pending;
+  }
+};
+
+// Pressure trapped before opening the group is not a new preinfusion rise.
+// Keep the original shot clock and never wait beyond the preinfusion deadline.
+class PreinfusionStart {
+  float target = 0.f;
+  uint32_t deadline = 0;
+public:
+  enum class State { READY, WAITING, FAILED };
+
+  void reset(const eepromValues_t::profile_t& p) {
+    const bool flow = p.preinfusionFlowState;
+    deadline = (flow ? p.preinfusionFlowTime : p.preinfusionSec) * 1000UL;
+    target = p.preinfusionState && p.preinfusionPressureAbove && deadline
+      ? (flow ? p.preinfusionFlowPressureTarget : p.preinfusionBar) : 0.f;
+  }
+
+  State update(uint32_t elapsed, float pressure) {
+    if (target <= 0.f) return State::READY;
+    if (elapsed >= deadline) return State::FAILED;
+    if (pressure < target) {
+      target = 0.f;
+      return State::READY;
+    }
+    return State::WAITING;
+  }
+};
 
 // Follow the physical input, including while the LCD changes pages or the
 // operator uses both switches for hot water. Only release resets the timer.
@@ -24,50 +88,56 @@ public:
 
 class BoilerFill {
 public:
-  enum class State { WAITING, FILLING, READY, FAILED };
+  enum class State { WAITING, FILLING, PAUSED, READY, FAILED };
 
-  State update(uint32_t uptime, bool allowed, float temperature, float rawPressure, float pressure, bool newSample) {
-    if (state == State::WAITING) {
-      if (!allowed) return state;
-      if (temperature > 85.f) return state = State::READY;
-      if (uptime < 3000) return state;
-      start = uptime;
-      initial = rawPressure;
-      previous = pressure;
-      return state = State::FILLING;
-    }
-    if (state != State::FILLING) return state;
+  bool paused() const { return state == State::PAUSED; }
 
-    // Five seconds maximum from the first pump command, independent of how
-    // long the splash page was visible. A timeout is not evidence of a fill.
-    const uint32_t elapsed = uptime - start;
-    if (!allowed || elapsed >= 5000) return state = State::FAILED;
-    if (newSample) {
-      if (rawPressure > initial + 0.02f) responded = true;
-      const float change = pressure - previous;
-      previous = pressure;
-      if (elapsed >= 1000 && responded && change > -0.001f && change < 0.02f) {
-        state = State::READY;
-      }
+  void observe(float previous, float current) {
+    const float difference = previous - current;
+    settled = difference > -0.02f && difference < 0.001f;
+  }
+
+  bool pauseForPressure(uint32_t uptime) {
+    if (uptime >= TIMEOUT_MS) return false;
+    if (paused()) return true;
+    if (state != State::FILLING || retried) return false;
+    retried = true;
+    state = State::PAUSED;
+    return true;
+  }
+
+  State update(uint32_t uptime, bool allowed, float temperature) {
+    if (state == State::FAILED || state == State::READY) return state;
+    if (!allowed) {
+      cancel();
+      return state;
     }
+    // Gen 2 measures both thresholds from startup, even on a late Home page.
+    if (temperature > 85.f || uptime >= TIMEOUT_MS ||
+        (uptime > STARTUP_DELAY_MS + 1000 && settled)) return state = State::READY;
+    if (uptime >= STARTUP_DELAY_MS) state = State::FILLING;
     return state;
   }
 
   void cancel() {
-    if (state == State::FILLING) state = State::FAILED;
+    if (state == State::FILLING || paused()) state = State::FAILED;
   }
 
 private:
+  static constexpr uint32_t TIMEOUT_MS = 8000;
   State state = State::WAITING;
-  uint32_t start = 0;
-  float initial = 0.f;
-  float previous = 0.f;
-  bool responded = false;
+  bool retried = false;
+  bool settled = false;
 };
 
 class IdlePressureRelease {
 public:
   enum class State { IDLE, RELEASING, FAILED };
+
+  void suspend(uint32_t now) {
+    since = now;
+    if (state != State::FAILED) state = State::IDLE;
+  }
 
   State update(uint32_t now, bool idle, float temperature, float pressure) {
     if (pressure < 0.7f) state = State::IDLE;

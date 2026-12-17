@@ -30,6 +30,11 @@ struct SensorState {
   float pumpClicks;           // clicks per second
   uint16_t waterLvl;
   bool tofReady;
+
+  // Use the same validated pressure for pump limits and phase decisions.
+  float controlPressure() const {
+    return pressure > smoothedPressure ? pressure : smoothedPressure;
+  }
 };
 
 struct SensorStateSnapshot {

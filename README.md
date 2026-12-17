@@ -8,6 +8,9 @@
 </div>
 
 ## Fork Summary
+
+The owner-confirmed default for `all-pcb-stlink` is [Blackpill Gen 2 pressure c59cb2d7](Blackpill-Gen2-pressure-c59cb2d7.bin). Compare a rebuild with `cmp Blackpill-Gen2-pressure-c59cb2d7.bin .pio/build/all-pcb-stlink/firmware.bin`.
+
 This fork starts from the original `release/stm32-blackpill` Gaggiuino branch and is narrowed to one hardware target only:
 
 - Blackpill PCB build
@@ -32,6 +35,8 @@ It is intentionally a clean-break firmware fork for this machine, not a compatib
   - MCU and display stay alive for wake/resume
 - Updated default brew profiles with `Rao Best Practice` first.
 - Validate display settings before use and verify settings writes against flash. EEPROM v14 protects the record with CRC-32.
+- Explicit page and profile saves use a verified flash write, even for unchanged settings.
+
 - Updated the Blackpill dependency baseline in PlatformIO.
 
 ## Default Profiles
@@ -47,9 +52,17 @@ The stock Rao profile now holds the full eight-second soak. Optional pumped-volu
 
 ## Operating limits
 
-- Start with all switches off and the display on Home. Above 85 °C displayed, startup skips filling. Otherwise the pump starts at 35% after the startup delay. It must see a pressure rise and settling within five seconds. A failed or interrupted fill holds the outputs off until restart. This pressure check cannot measure boiler water level.
+- Start with switches off and Home selected. Above 85 °C startup skips filling. Otherwise the pump runs at 35% from three seconds after startup. After four seconds, a filtered pressure change strictly between −0.001 and +0.02 bar completes startup. At eight seconds startup completes even if pressure has not settled. A flat signal can satisfy this check. Completion does not confirm water level.
+- An ADC configuration or format fault can pause filling once. Recovery requires 250 ms of fresh readings with switches off on Home and keeps the original eight-second deadline. Cancellation or an unresolved interruption can still display `CHECK BOILER FILL` and require a restart.
+- During startup, either raw or filtered pressure at 10 bar blocks operation. After a high reading, both must remain below 10 bar for three seconds with all switches off before startup can proceed. Reaching the limit during filling interrupts the fill.
+- The pump pauses when either raw or filtered pressure reaches the phase limit. Light Roast Flow uses 2.5 bar during preinfusion and 9 bar during extraction. Manual flow and phases without a lower pressure limit use a 10-bar ceiling.
+- Rao and Blooming Espresso enter soak when pressure reaches the preinfusion target. If pressure is already that high at the start, the pump waits for it to fall first. `PRESSURE NOT DOWN` stops the shot if it stays high through the preinfusion deadline.
 - The raw temperature cutoff is 170 °C. Either raw or filtered pressure at 11 bar stops operation. A shot also stops if pressure exceeds the calibrated pump model's usable range. High pressure can keep the machine inhibited after a switch is released.
-- Automatic and manual extraction and hot water have independent two-minute limits. Steam has a 15-minute limit from switch activation. After a stop or fault, turn all switches off before starting again. For two-switch hot water, select steam first, then brew. Release both to finish.
+- The normal Blackpill firmware initializes the pressure sensor on the board's I²C pins at 100 kHz. It starts continuous conversion on AIN0, discards the first read and waits 10 ms before using a checked sample. This applies to every profile and requires no diagnostic flash.
+- `PRESS I2C BUS/WRITE/READ` identifies the failed communication step. `PRESS ADC INIT/CONFIG/DATA` identifies an initialization, configuration or sample format failure on the ADS1015. Each sample checks channel, gain, conversion status, mode and rate. Unused comparator settings do not block operation.
+- Every complete, correctly formatted signed ADS1015 reading enters the [Blackpill conversion](src/peripherals/pressure_calibration.h) and Kalman filter. A count of 109 converts to −0.513 bar. Negative readings use the zero-pressure end of the pump curve. The bench diagnostics still label low and high counts.
+- A transient I²C error gets one immediate retry if the bus is idle. The display reports the error even if the retry succeeds. After initialization, repeated communication failures leave the last measured pressure in use while normal 10 ms sampling continues. **Outputs can remain active beyond 250 ms. Pressure limits cannot detect a rise during the outage.** Initialization, configuration and format failures still stop outputs. With switches off the firmware reinitializes the bus after 500 ms. Outside a paused fill, `PRESSURE CHECK` requires three seconds of fresh readings.
+- Automatic and manual extraction and hot water have independent two-minute limits. Steam has a 15-minute limit from switch activation. After an automatic stop or fault, all switches must stay off for 50 ms before restarting. For two-switch hot water, select steam first, then brew. Release both to finish.
 - Manual flow needs a fresh slider response within 100 ms. Settings are read only at rest with outputs off. The legacy heater power, divider and brew delta fields on the existing display do not tune the PID.
 - The heater remains off on the backflush and descale pages. Releasing brew cancels either program. Backflush stops if priming fails to exceed 5 bar within ten seconds. Descale pulses through the wand with the group valve closed. The full sequence takes about 57 minutes. The default build cannot monitor the reservoir.
 
@@ -65,6 +78,50 @@ Native tests:
 ```bash
 pio test -e test
 ```
+
+## USB startup logger
+
+**For qualified service on an isolated low-voltage bench only.** Keep the machine unplugged. Before programming or connecting USB, physically isolate the Blackpill F411CE from mains and disconnect every machine load, including the pump, boiler heater and valve. Firmware cannot control pin states during reset or programming. Preserve settings before flashing. See [Gaggia safety guidance](https://www.gaggia.com/app/uploads/2023/09/4219-465-07801-MANUAL-GAG.-CLASSIC-2019-RI9380-USA-EN-FR-ES-Rev-00_Classic_Color_Vibes.pdf#page=10).
+
+Build the [logger](src/pressure_diagnostic/startup_logger.cpp) with `pio run -e startup-logger`. Its only image is `.pio/build/startup-logger/firmware.bin`. The usual `all-pcb-stlink` command below selects operating firmware and must not be used for diagnostics.
+
+The logger drives control pins low at setup and has no brewing, fill, settings storage or heater code. It observes screen messages and switch inputs without acting on them. After a short startup delay it records the first checked pressure sample, 10 seconds of checked reads with retries, then 10 seconds of observation including transient out-of-range values. A responsive display may briefly show `BENCH LOG - NO BREW` and later `USB LOG READY`. Collection works with the display absent. Startup timing is approximate. This test cannot check boiler water level or behavior under pump load.
+
+Keep the isolated board powered without resetting it. The report stays in RAM and repeats over USB serial. A reset or power loss discards it. From the project root on the Mac, run
+
+```bash
+python3 scripts/capture_startup.py
+```
+
+The collector waits up to 90 seconds and saves one report under `.pio/diagnostics/startup-*.log` after verifying the payload line count and CRC-32. Close other serial monitors. If multiple USB modems are present, use `--port` with the controller's actual device path. The collector sends no commands and stores the file locally.
+
+Read `TOTAL` for the recorded sample and event counts followed by their two drop counts. `SIGNAL` gives low, high, failed, in-range-to-low transitions and longest in-range run in samples. Merge `A` and `E` records by their first numeric field, microseconds since setup. ADC rows include duration in microseconds, method, result, raw conversion and configuration words in hex, and signed counts. A dash means unavailable. Event rows include screen boot markers, page replies, missing replies, switch changes, temperature in quarter degrees Celsius and transport diagnostics. The first screen boot marker can be normal. Later ones deserve comparison with the ADC timeline.
+
+## Pressure reader comparison
+
+The optional [bench diagnostic](src/pressure_diagnostic/main.cpp) is for a technician working with an isolated Blackpill and sensor, with the mains and all machine loads disconnected. Keep a machine that has released pressure abnormally unplugged pending inspection. This test cannot establish hydraulic pressure or verify operation under pump load.
+
+```bash
+pio run -e pressure-diagnostic
+```
+
+The diagnostic image is `.pio/build/pressure-diagnostic/firmware.bin`. It drives the pump, boiler and valve control pins low at setup, ignores machine switches and touch commands, and omits the operating sketch and settings storage. It never transitions to brewing. Flashing or erasing an image can still affect stored settings.
+
+Each pass takes 200 pairs of adjacent readings on the same converter, alternating which reader goes first. Passes 1 and 3 use the original calls from `5fb28ba` without its bus-reset routine. With the installed STM32 framework, the original integer pin arguments select the address overload of `Wire.begin` before the ADS library starts master mode. Pass 2 uses the operating firmware's explicit pin overload and validated startup sample. Both paths discard the first conversion.
+
+After the pairs in pass 2, `ADC WATCH` takes 1,000 additional readings with the checked reader alone, at least 10 ms apart. This leaves the converter running continuously so drops remain visible. It does not simulate retries, switches or boiler fill. After about 18 seconds total, the LCD cycles through the watch results and paired comparisons. The USB serial report at 115200 baud also includes setup status, means and the largest paired difference. Results remain in RAM until reset.
+
+| Example LCD message | Meaning |
+|---|---|
+| `MIN 100 MAX 166` | Lowest and highest watch counts. Failed reads are excluded. `NO ADC DATA` means all reads failed. |
+| `LOW 250/1000` | 250 of 1,000 attempts returned a count below 111. |
+| `DROPS 4 RUN 150` | Four transitions directly from in range to low. The longest sequence of in-range counts contained 150 samples. RUN measures samples only and cannot certify recovery. |
+| `HIGH 0 ERR 0` | Zero counts above 1554 and zero failed reads. Either condition breaks a run. |
+| `1 OLD 166 NEW 102` | Pass 1 mean raw ADC counts for the library reader and the current checked reader. These are counts, not bar. |
+| `2 LOW O0 N200` | On pass 2, zero legacy readings and 200 current readings were below 111 counts. |
+| `3 ERR O0 N2 Z1` | Pass 3 had zero legacy read errors, two checked read errors and one ambiguous legacy zero. The library also returns zero for a short read. Incomplete passes do not show averages on the LCD. |
+
+OLD and NEW compare reader implementations on the same board. Both recent operating builds use the checked reader. A consistent difference within passes points to the read path. If both columns move together only on pass 2, investigate initialization. If both stay low throughout, the two readers agree on a low signal. Compare against an independent pressure and electrical reference before making any calibration change. A brief difference can also reflect the time between readings.
 
 ## USB DFU Upload
 With the Blackpill in DFU mode:

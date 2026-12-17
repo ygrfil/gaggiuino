@@ -59,3 +59,35 @@ eepromValues_t eepromGetCurrentValues() {
 eepromValues_t eepromGetDefaultValues() {
   return getEepromDefaults();
 }
+
+// Compare the validated candidate with the actual flash record. A matching
+// v13 payload still needs migration. Padding and name tails are not settings.
+static inline bool eepromAlreadySaved(const eepromMetadata_t &record, const eepromValues_t &values) {
+  if (record.version != EEPROM_DATA_VERSION || !eepromRecordValid(record)) return false;
+  const auto &saved = record.values;
+  for (int i = 0; i < MAX_PROFILES; ++i) {
+    if (!sameProfile(saved.profiles[i], values.profiles[i])) return false;
+  }
+  return saved.steamSetPoint == values.steamSetPoint && saved.offsetTemp == values.offsetTemp &&
+    saved.hpwr == values.hpwr && saved.mainDivider == values.mainDivider &&
+    saved.brewDivider == values.brewDivider && saved.activeProfile == values.activeProfile &&
+    saved.powerLineFrequency == values.powerLineFrequency && saved.lcdSleep == values.lcdSleep &&
+    saved.warmupState == values.warmupState && saved.homeOnShotFinish == values.homeOnShotFinish &&
+    saved.brewDeltaState == values.brewDeltaState && saved.basketPrefill == values.basketPrefill &&
+    saved.scalesF1 == values.scalesF1 && saved.scalesF2 == values.scalesF2 &&
+    saved.pumpFlowAtZero == values.pumpFlowAtZero && saved.ledState == values.ledState &&
+    saved.ledDisco == values.ledDisco && saved.ledR == values.ledR &&
+    saved.ledG == values.ledG && saved.ledB == values.ledB;
+}
+
+// Explicit page and profile saves only. Boot and factory reset continue
+// through the original verified write path.
+bool eepromSaveIfChanged(const eepromValues_t &values) {
+  if (!eepromValuesValid(values)) return false;
+  eepromMetadata_t saved;
+  eeprom_buffer_fill();
+  EEPROM.get(0, saved);
+  if (!eepromAlreadySaved(saved, values)) return eepromWrite(values);
+  currentValues = saved.values;
+  return true;
+}

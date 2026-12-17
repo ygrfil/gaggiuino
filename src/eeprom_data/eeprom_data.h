@@ -97,6 +97,7 @@ struct eepromValues_t {
 
 void eepromInit(void);
 bool eepromWrite(const eepromValues_t &values);
+bool eepromSaveIfChanged(const eepromValues_t &values);
 struct eepromValues_t eepromGetDefaultValues(void);
 struct eepromValues_t eepromGetCurrentValues(void);
 

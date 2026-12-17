@@ -1,10 +1,11 @@
 # Purpose
 
-- Own native Unity tests for shared logic and firmware-adjacent behavior.
+- Own native Unity tests and the desktop Gen 2 comparison.
 
 # Ownership
 
 - `test_main.cpp` registers all test suites.
+- `gen2_comparison.py` runs the upstream pressure and boiler-fill routines with synthetic inputs on the host. Pin the Blackpill reference commit and build in a temporary directory.
 - `tests/` owns individual test suites.
 - `utils/` owns test helpers.
 
@@ -23,8 +24,9 @@
 # Verification
 
 - Run `pio test -e test` after modifying tests or tested logic.
+- With the complete Git history and all-pcb-stlink libraries installed, run `python3 -B test/gen2_comparison.py` to check ADC conversion and fill decisions against Gen 2.
 
 # Child DOX Index
 
 - `tests/AGENTS.md` - individual Unity test suites.
-- `utils/AGENTS.md` - test helper utilities.
+- `utils/AGENTS.md` - test helper utilities and desktop comparison fixtures.

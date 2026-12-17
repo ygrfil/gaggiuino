@@ -17,10 +17,13 @@ SystemState systemState{};
 OPERATION_MODES selectedOperationalMode;
 eepromValues_t runningCfg;
 BoilerFill boilerFill;
+PreinfusionStart preinfusionStart;
+PressureRecovery pressureRecovery;
 IdlePressureRelease pressureRelease;
 Backflush backflush;
 SwitchTimer steamTimer;
 SwitchTimer waterTimer;
+SwitchTimer switchesOffTimer;
 
 uint32_t bootTime, pressureTimer, brewingTimer, flowTimer;
 bool brewActive = false;
@@ -77,6 +80,7 @@ static void endBrew() {
 // Never resume an interrupted operation just because a sensor recovered.
 static void stopOperation(const char* reason) {
   stopOutputs();
+  pressureRelease.suspend(millis());
   boilerFill.cancel();
   systemState.boilerFillActive = false;
   if (brewActive) endBrew();
@@ -102,7 +106,9 @@ void setup() {
   pumpInit(runningCfg.powerLineFrequency, runningCfg.pumpFlowAtZero);
   thermocoupleInit();
   temperatureControlInit();
-  pressureReady = adsInit();
+  pressureReady = adsInit(currentState.pressure);
+  pressureTimer = millis();
+  if (pressureReady) pressureRecovery.checkStartupPressure(currentState.pressure, currentState.smoothedPressure);
 #ifdef TOF_VL53L0X
   tof.init(currentState);
 #endif
@@ -114,12 +120,10 @@ void setup() {
   iwdcInit();
 }
 
-// A failed ADC transfer invalidates the whole sample. Retry the bus only
-// after shutdown, without feeding an invented pressure into the filter.
-static const char* readSensors(uint32_t now, bool& newPressure) {
+// Keep sampling through I²C interruptions without filtering failed transfers.
+static const char* readSensors(uint32_t now, PressureUpdate& update) {
   // Catch a stalled control loop before replacing its old timestamps.
-  const bool missedDeadline = now - pressureTimer >= SENSOR_STALE_MS ||
-    now - currentState.temperatureSampleMs >= SENSOR_STALE_MS;
+  const bool missedDeadline = now - currentState.temperatureSampleMs >= SENSOR_STALE_MS;
   if (missedDeadline) stopOutputs();
   if (now - currentState.temperatureSampleMs >= GET_KTYPE_READ_EVERY) {
     rawTemperature = thermocoupleRead();
@@ -129,25 +133,53 @@ static const char* readSensors(uint32_t now, bool& newPressure) {
   currentState.waterTemperature = currentState.temperature;
   if (!isRawTemperatureValid(rawTemperature) || currentState.temperature <= 0.f) return "TEMP READ ERROR";
 
+  static uint32_t lastAttempt;
+  uint32_t elapsed = now - pressureTimer;
   if (!pressureReady) {
     stopOutputs();
-    if (now - pressureTimer < 500) return "PRESSURE ERROR";
-    pressureTimer = now;
-    pressureReady = adsInit();
-    if (!pressureReady) return "PRESSURE ERROR";
-    smoothPressure = SimpleKalmanFilter(0.6f, 0.6f, 0.1f);
-    newPressure = true;
+    // Keep the original diagnostic visible while a switch is held.
+    if (!anySwitchOn() && elapsed >= pressureRetryDelayMs()) {
+      pressureRecovery.begin(boilerFill.paused());
+      pressureReady = adsInit(currentState.pressure);
+      // Reinitialization may wait for a conversion. Count recovery only
+      // from its completion and discard the pre-fault filter history.
+      pressureTimer = millis();
+      if (pressureReady) {
+        smoothPressure = SimpleKalmanFilter(0.6f, 0.6f, 0.1f);
+        elapsed = 0;
+        update = PressureUpdate::FRESH;
+      }
+    }
+  } else if (elapsed >= PRESSURE_SAMPLE_MS &&
+             (!pressureTransportFailed() || now - lastAttempt >= PRESSURE_SAMPLE_MS)) {
+    lastAttempt = now;
+    const bool alreadyReported = pressureTransportFailed();
+    const char* recovered;
+    pressureReady = getPressure(currentState.pressure, &recovered);
+    if (pressureReady) {
+      if (recovered && !alreadyReported) lcdShowPopup(recovered);
+      pressureTimer = now;
+      update = PressureUpdate::FRESH;
+    } else if (pressureTransportFailed()) {
+      // Keep the last measurement and timestamp. Never filter a failed transfer.
+      pressureReady = true;
+      if (!alreadyReported) lcdShowPopup(pressureFault());
+    }
   }
-  const uint32_t elapsed = now - pressureTimer;
-  if (newPressure || elapsed >= GET_PRESSURE_READ_EVERY) {
-    pressureTimer = now;
-    pressureReady = getPressure(currentState.pressure);
-    if (!pressureReady) return "PRESSURE ERROR";
+  if (!pressureReady) {
+    if (pressureFaultRetryable() && (!missedDeadline || boilerFill.paused()))
+      update = PressureUpdate::RETRYABLE_FAULT;
+    return pressureFault();
+  }
+  if (update == PressureUpdate::FRESH) {
     const float previous = currentState.smoothedPressure;
     currentState.smoothedPressure = smoothPressure.updateEstimate(currentState.pressure);
+    if (!systemState.startupInitFinished) boilerFill.observe(previous, currentState.smoothedPressure);
     currentState.pressureChangeSpeed = elapsed ? (currentState.smoothedPressure - previous) * 1000.f / elapsed : 0.f;
-    newPressure = true;
   }
+  if (!systemState.startupInitFinished &&
+      !pressureRecovery.checkStartupPressure(currentState.pressure, currentState.smoothedPressure))
+    return "PRESSURE LIMIT";
   if (currentState.pressure >= PRESSURE_CUTOFF_BAR || currentState.smoothedPressure >= PRESSURE_CUTOFF_BAR)
     return "PRESSURE LIMIT";
 
@@ -156,14 +188,17 @@ static const char* readSensors(uint32_t now, bool& newPressure) {
     return "Fill the water tank!";
 #endif
   if ((missedDeadline && (brewActive || systemState.boilerFillActive || anySwitchOn())) ||
-      millis() - pressureTimer >= SENSOR_STALE_MS ||
       millis() - currentState.temperatureSampleMs >= SENSOR_STALE_MS) return "SENSOR TIMEOUT";
   return nullptr;
 }
 
 static void calculateWeightAndFlow(uint32_t now, bool manual) {
   const uint32_t elapsed = now - flowTimer;
-  if (elapsed < REFRESH_FLOW_EVERY) return;
+  if (elapsed < REFRESH_FLOW_EVERY) {
+    if (!manual && phaseProfiler.getCurrentPhase().getIndex() < preInfusionFinishedPhaseIdx)
+      predictiveWeight.observePressure(currentState);
+    return;
+  }
   flowTimer = now;
   const float seconds = elapsed / 1000.f;
   const long clicks = getAndResetClickCounter();
@@ -171,9 +206,8 @@ static void calculateWeightAndFlow(uint32_t now, bool manual) {
   // Integrate each pulse once. Filtering is for the controller and rate display.
   const float pumpedWater = clicks * getPumpFlowPerClick(currentState.smoothedPressure);
   currentState.pumpFlow = pumpedWater / seconds;
-  const float previous = currentState.smoothedPumpFlow;
   currentState.smoothedPumpFlow = smoothPumpFlow.updateEstimate(currentState.pumpFlow);
-  currentState.pumpFlowChangeSpeed = (currentState.smoothedPumpFlow - previous) / seconds;
+  currentState.pumpFlowChangeSpeed = predictiveWeight.flowChangeSpeed(currentState.smoothedPumpFlow, clicks, elapsed);
 
   predictiveWeight.update(currentState, phaseProfiler.getCurrentPhase(), runningCfg, manual);
   predictiveWeight.accumulate(currentState, pumpedWater);
@@ -199,7 +233,7 @@ static void lcdRefresh(uint32_t now) {
   if (lcdCurrentPageId == NextionPage::Home) lcdSetTankWaterLvl(currentState.waterLvl);
 #endif
 #ifdef DEBUG_ENABLED
-  lcdShowDebug(readTempSensor(), pressureReady);
+  lcdShowDebug(readTempSensor(), pressureReady && !pressureTransportFailed());
 #endif
   if (brewActive) {
     lcdSetBrewTimer((now - brewingTimer) / 1000);
@@ -295,7 +329,10 @@ void addMainExtractionPhasesAndRamp() {
         if (fpStart > 0.f && fpHold > 0) {
           addFlowPhase(Transition{ fpStart }, holdLimit, fpHold, -1, -1, -1, -1);
         }
-        addFlowPhase(Transition{ fpStart, fpEnd, curve, curveTime }, ACTIVE_PROFILE(runningCfg).tfProfilingPressureRestriction, curveTime, -1, -1, -1, -1);
+        // A disabled slope must not supply a target or cap to the preceding ramp.
+        if (curveTime > 0) {
+          addFlowPhase(Transition{ fpStart, fpEnd, curve, curveTime }, ACTIVE_PROFILE(runningCfg).tfProfilingPressureRestriction, curveTime, -1, -1, -1, -1);
+        }
       }
       else { // pressure based profiling enabled
         /* Setting the phase specific restrictions */
@@ -311,7 +348,9 @@ void addMainExtractionPhasesAndRamp() {
         if (ppStart > 0.f && ppHold > 0) {
           addPressurePhase(Transition{ ppStart }, holdLimit, ppHold, -1, -1, -1, -1);
         }
-        addPressurePhase(Transition{ ppStart, ppEnd, curve, curveTime }, ACTIVE_PROFILE(runningCfg).tpProfilingFlowRestriction, curveTime, -1, -1, -1, -1);
+        if (curveTime > 0) {
+          addPressurePhase(Transition{ ppStart, ppEnd, curve, curveTime }, ACTIVE_PROFILE(runningCfg).tpProfilingFlowRestriction, curveTime, -1, -1, -1, -1);
+        }
       }
     }
 
@@ -557,6 +596,7 @@ static void startBrew(uint32_t now) {
   lcdScalesTareTrigger();
   resetPumpPressureControl();
   temperatureControlReset();
+  preinfusionStart.reset(ACTIVE_PROFILE(runningCfg));
   phaseProfiler.reset();
   lcdWakeUp();
   lcdWarmupStateStop();
@@ -588,6 +628,16 @@ static void runBrew(uint32_t now) {
   if (!isPumpPressureValid(currentState.pressure) || !isPumpPressureValid(currentState.smoothedPressure))
     return stopOperation("PUMP PRESSURE LIMIT");
 
+  if (!manual) {
+    const auto start = preinfusionStart.update(elapsed, currentState.controlPressure());
+    if (start == PreinfusionStart::State::FAILED) return stopOperation("PRESSURE NOT DOWN");
+    if (start == PreinfusionStart::State::WAITING) {
+      setPumpOff();
+      openValve();
+      return justDoCoffee(runningCfg, currentState, true);
+    }
+  }
+
   calculateWeightAndFlow(now, manual);
   if (manual) {
     int tenths;
@@ -612,10 +662,9 @@ static void runBrew(uint32_t now) {
   justDoCoffee(runningCfg, currentState, true);
 }
 
-static void fillBoiler(uint32_t now, bool newPressure) {
+static void fillBoiler(uint32_t now) {
   const bool allowed = !anySwitchOn() && lcdCurrentPageId == NextionPage::Home;
-  const auto state = boilerFill.update(now - bootTime, allowed, currentState.temperature,
-                                       currentState.pressure, currentState.smoothedPressure, newPressure);
+  const auto state = boilerFill.update(now - bootTime, allowed, currentState.temperature);
   systemState.boilerFillActive = state == BoilerFill::State::FILLING;
   if (systemState.boilerFillActive) {
     temperatureControlForceOff();
@@ -626,7 +675,7 @@ static void fillBoiler(uint32_t now, bool newPressure) {
   }
   stopOutputs();
   systemState.startupInitFinished = state == BoilerFill::State::READY;
-  if (systemState.startupInitFinished) pressureRelease.update(now, false, 0, 0);
+  if (systemState.startupInitFinished) pressureRelease.suspend(now);
   if (state == BoilerFill::State::FAILED) lcdShowPopup("CHECK BOILER FILL");
   else if (anySwitchOn()) lcdShowPopup("TURN SWITCHES OFF");
 }
@@ -670,17 +719,29 @@ void loop() {
   sensorReadSwitches();
   const uint32_t now = millis();
   const bool switched = anySwitchOn();
-  if (!switched) releaseRequired = nullptr;
+  // Contact bounce must not rearm a stopped shot. Turning off remains immediate.
+  if (switchesOffTimer.expired(!switched, now, SWITCH_RELEASE_MS)) releaseRequired = nullptr;
   // Both switches request hot water. Releasing just one must never start
   // a fresh extraction or steam cycle with the other switch still held.
   if (waterTimer.active() && !currentState.hotWaterSwitchState && switched)
     releaseRequired = "TURN SWITCHES OFF";
   const bool steamExpired = steamTimer.expired(currentState.steamSwitchState, now, STEAM_TIMEOUT);
   const bool waterExpired = waterTimer.expired(currentState.hotWaterSwitchState, now, MAX_HOT_WATER_MS);
-  if (!pageReady) return stopOperation("CHECK DISPLAY");
-
-  bool newPressure = false;
-  if (const char* error = readSensors(now, newPressure)) return stopOperation(error);
+  PressureUpdate update = PressureUpdate::UNCHANGED;
+  const char* error = pageReady ? readSensors(now, update) : "CHECK DISPLAY";
+  const bool newPressure = update == PressureUpdate::FRESH;
+  const bool recovering = pressureRecovery.waiting(pressureTimer, switched || error, newPressure);
+  // Keep the original fill deadline through one ADC interruption. Switches,
+  // leaving Home and unrelated faults still cancel the fill.
+  if ((update == PressureUpdate::RETRYABLE_FAULT || (!error && recovering)) &&
+      !switched && lcdCurrentPageId == NextionPage::Home && boilerFill.pauseForPressure(now - bootTime)) {
+    stopOutputs();
+    systemState.boilerFillActive = false;
+    lcdShowPopup(error ? error : "PRESSURE CHECK");
+    return;
+  }
+  if (error) return stopOperation(error);
+  if (recovering) return stopOperation(switched ? "TURN SWITCHES OFF" : "PRESSURE CHECK");
   if (steamExpired) releaseRequired = "TURN STEAM OFF NOW!";
   if (waterExpired) releaseRequired = "HOT WATER TIMEOUT";
   if (releaseRequired) {
@@ -691,8 +752,11 @@ void loop() {
   inactivityTracker.update(now, switched || systemState.boilerFillActive);
   systemState.standbyActive = inactivityTracker.isStandby();
   temperatureControlSetStandby(systemState.standbyActive);
-  if (systemState.standbyActive) stopOutputs();
-  else if (!systemState.startupInitFinished) fillBoiler(now, newPressure);
+  if (systemState.standbyActive) {
+    stopOutputs();
+    pressureRelease.suspend(now);
+  }
+  else if (!systemState.startupInitFinished) fillBoiler(now);
   else modeSelect(now);
 
   lcdRefresh(now);

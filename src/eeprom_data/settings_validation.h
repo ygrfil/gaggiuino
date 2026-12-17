@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "eeprom_data.h"
+#include "pressure_controller.h"
 
 // EEPROM values arrive as raw bytes. Check bool representations before reading them.
 inline bool validStoredBool(const bool &value) {
@@ -24,7 +25,7 @@ inline bool eepromProfileValid(const eepromValues_t::profile_t &p) {
   auto within = [](float value, float limit) {
     return std::isfinite(value) && value >= 0.f && value <= limit;
   };
-  auto pressure = [&](float value) { return within(value, 10.f); };
+  auto pressure = [&](float value) { return within(value, MAX_BREW_PRESSURE_BAR); };
   auto flow = [&](float value) { return within(value, 15.f); };
 
   return p.setpoint >= 1 && p.setpoint <= 105 &&

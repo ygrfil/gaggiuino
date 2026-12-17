@@ -1,0 +1,127 @@
+#if defined(ARDUINO) || defined(__thumb__) || defined(NDEBUG)
+#error Desktop simulation only
+#endif
+
+#include <cassert>
+#include <cstdio>
+#include <cmath>
+#include <SimpleKalmanFilter.h>
+#include "functional/machine_control.h"
+#include "peripherals/pressure_calibration.h"
+#include "peripherals/pressure_sensor.h"
+
+namespace gen2 {
+unsigned long now, pressureTimer;
+unsigned long millis() { return now; }
+float previousSmoothedPressure;
+SimpleKalmanFilter smoothPressure(0.6f, 0.6f, 0.1f);
+struct { float pressure, smoothedPressure, pressureChangeSpeed, temperature; bool brewSwitchState; } currentState;
+struct { bool startupInitFinished; } systemState;
+enum class NextionPage { Home, Splash };
+NextionPage lcdCurrentPageId;
+
+// Only complete, syntactically valid conversion words are modeled here.
+struct ADS1015 {
+  explicit ADS1015(int address) { assert(address == 0x48); }
+  int count = 166;
+  void begin() {}
+  void setGain(int value) { assert(value == 0); }
+  void setDataRate(int value) { assert(value == 4); }
+  void setMode(int value) { assert(value == 0); }
+  void readADC(int channel) { assert(channel == 0); }
+  int getValue() const { return count; }
+  int getError() const { return 0; }
+};
+
+void i2cResetState() {}
+void getAdsError();
+void lcdSetUpTime(unsigned long) {}
+void lcdShowPopup(const char*) {}
+void setPumpOff() {}
+void closeValve() {}
+void openValve() {}
+int firstPump = -1;
+void setPumpToRawValue(int duty) {
+  assert(duty == 35);
+  if (firstPump < 0) firstPump = int(now);
+}
+static bool isBoilerFillPhase(unsigned long);
+static bool isBoilerFull(unsigned long);
+static bool isSwitchOn();
+static void fillBoilerUntilThreshod(unsigned long);
+#define SINGLE_BOARD
+#include "reference.inc"
+#undef SINGLE_BOARD
+}
+
+static void checkAdc() {
+  gen2::adsInit();
+  for (int count = -2048; count <= 2047; ++count) {
+    gen2::ADS.count = count;
+    assert(gen2::getPressure() == PRESSURE_CALIBRATION.bar(count));
+  }
+  std::puts("ADC conversion matched for 4096 signed codes.");
+  const float low = PRESSURE_CALIBRATION.bar(109);
+  assert(low < PRESSURE_MIN_BAR);
+  gen2::ADS.count = 109;
+  gen2::now = 11;
+  gen2::sensorsReadPressure();
+  assert(gen2::currentState.pressure == low);
+  std::printf("109 counts: %.4f bar before filtering.\n", low);
+}
+
+// Use identical synthetic inputs. Advance in 1 ms ticks, starting both clocks
+// at zero. This exercises the fill decisions in isolation, not a physical fill.
+enum class Input { Flat, Rise, Oscillating };
+
+static void checkFill(const char* name, unsigned home, float temp, Input input,
+                      int expectedStart, int expectedLegacy, int expectedFork) {
+  gen2::now = gen2::pressureTimer = 0;
+  gen2::firstPump = -1;
+  gen2::currentState = {};
+  gen2::currentState.temperature = temp;
+  gen2::previousSmoothedPressure = 0;
+  gen2::systemState = {};
+  gen2::smoothPressure = SimpleKalmanFilter(0.6f, 0.6f, 0.1f);
+  BoilerFill fork;
+  SimpleKalmanFilter filter(0.6f, 0.6f, 0.1f);
+  float raw = 0, filtered = 0;
+  int legacyReady = -1, forkReady = -1;
+  for (unsigned ms = 0; ms <= 14000; ++ms) {
+    int count = 166;
+    if (input == Input::Rise && ms >= 3200) count = 206;
+    if (input == Input::Oscillating && ms >= 3000) count = (ms / 11) % 2 ? 600 : 166;
+    gen2::now = ms;
+    gen2::lcdCurrentPageId = ms < home ? gen2::NextionPage::Splash : gen2::NextionPage::Home;
+    gen2::ADS.count = count;
+    gen2::fillBoiler();
+    gen2::sensorsReadPressure();
+    gen2::updateStartupTimer();
+    if (gen2::systemState.startupInitFinished && legacyReady < 0) legacyReady = int(ms);
+    const bool fresh = ms % PRESSURE_SAMPLE_MS == 0;
+    if (fresh) {
+      const float previous = filtered;
+      raw = PRESSURE_CALIBRATION.bar(count);
+      filtered = filter.updateEstimate(raw);
+      fork.observe(previous, filtered);
+    }
+    const auto state = fork.update(ms, ms >= home, temp);
+    if (state == BoilerFill::State::READY && forkReady < 0) forkReady = int(ms);
+    if (ms == 14000 && expectedFork < 0) assert(state == BoilerFill::State::FAILED);
+  }
+  std::printf("%s: Gen 2 first pump %d, ready %d, fork ready %d\n",
+              name, gen2::firstPump, legacyReady, forkReady);
+  assert(gen2::firstPump == expectedStart);
+  assert(legacyReady == expectedLegacy && forkReady == expectedFork);
+}
+
+int main() {
+  checkAdc();
+  std::puts("Times in ms. -1 means no pump command or no completion.");
+  checkFill("Hot start", 0, 86, Input::Flat, -1, 0, 0);
+  checkFill("Pressure rises and settles", 0, 20, Input::Rise, 3000, 4001, 4001);
+  checkFill("Flat signal", 0, 20, Input::Flat, 3000, 4001, 4001);
+  checkFill("Home at 7 s, flat signal", 7000, 20, Input::Flat, -1, 7000, 7000);
+  checkFill("Home at 9 s, flat signal", 9000, 20, Input::Flat, -1, 9000, 9000);
+  checkFill("Unsettled signal", 0, 20, Input::Oscillating, 3000, 8000, 8000);
+}

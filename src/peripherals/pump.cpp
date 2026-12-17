@@ -4,6 +4,7 @@
 #include <PSM.h>
 #include <cmath>
 #include "internal_watchdog.h"
+#include "pressure_calibration.h"
 #include "pressure_controller.h"
 
 PSM pump(zcPin, dimmerPin, PUMP_RANGE, ZC_MODE, 1, 6);
@@ -36,7 +37,7 @@ void resetPumpPressureControl(void) {
 // - pressure direction
 void setPumpPressure(const float targetPressure, const float flowRestriction, const SensorState &currentState) {
   const float fullFlow = getPumpFlowPerClick(currentState.smoothedPressure) * maxPumpClicksPerSecond;
-  if (fullFlow <= 0.f ||
+  if (fullFlow <= 0.f || !isPumpPressureValid(currentState.pressure) ||
       !std::isfinite(targetPressure) || targetPressure <= 0.f || !std::isfinite(flowRestriction) ||
       !std::isfinite(currentState.pressureChangeSpeed) ||
       !std::isfinite(currentState.smoothedPumpFlow) || currentState.smoothedPumpFlow < 0.f) {
@@ -47,8 +48,8 @@ void setPumpPressure(const float targetPressure, const float flowRestriction, co
   const float basePumpPct = fminf(currentState.smoothedPumpFlow / fullFlow, 1.f);
   const float pumpPct = pressureController.update(
     PressureControllerInput{
-      .targetPressure = targetPressure,
-      .currentPressure = currentState.smoothedPressure,
+      .targetPressure = fminf(targetPressure, MAX_BREW_PRESSURE_BAR),
+      .currentPressure = currentState.controlPressure(),
       .pressureChangeSpeed = currentState.pressureChangeSpeed,
       .basePumpPct = basePumpPct,
       .maxPumpPct = maxPumpPct
@@ -112,7 +113,7 @@ void pumpPhaseShift(void) {
 // Models the flow per click, follows a compromise between the schematic and recorded findings
 // plotted: https://www.desmos.com/calculator/eqynzclagu
 float getPumpFlowPerClick(const float pressure) {
-  if (!std::isfinite(pressure) || pressure < -0.5f) return 0.f;
+  if (!std::isfinite(pressure)) return 0.f;
   const float p = pressure < 0.01f ? 0.01f : pressure;
   // Same fitted curve, with the reciprocal term folded into the polynomial.
   const float loss = 0.045f + p * (0.024f + p * (0.0015f - p * (0.000685f - 0.000045f * p)));
@@ -140,15 +141,17 @@ float getClicksPerSecondForFlow(const float flow, const float pressure) {
 
 // Calculates pump percentage for the requested flow and updates the pump raw value
 void setPumpFlow(const float targetFlow, const float pressureRestriction, const SensorState &currentState) {
-  if (!isPumpPressureValid(currentState.smoothedPressure) ||
+  if (!isPumpPressureValid(currentState.pressure) || !isPumpPressureValid(currentState.smoothedPressure) ||
       !std::isfinite(targetFlow) || targetFlow <= 0.f || !std::isfinite(pressureRestriction)) {
     setPumpOff();
     return;
   }
-  // If a pressure restriction exists then the we go into pressure profile with a flowRestriction
-  // which is equivalent but will achieve smoother pressure management
-  if (pressureRestriction > 0.f && currentState.smoothedPressure > pressureRestriction * 0.5f) {
-    setPumpPressure(pressureRestriction, targetFlow, currentState);
+  // Manual flow and phases without a lower restriction still need to back
+  // off before the pump model runs out of usable flow.
+  const float cap = pressureRestriction > 0.f ? fminf(pressureRestriction, MAX_BREW_PRESSURE_BAR)
+                                              : MAX_BREW_PRESSURE_BAR;
+  if (currentState.controlPressure() > cap * 0.5f) {
+    setPumpPressure(cap, targetFlow, currentState);
   }
   else {
     float pumpPct = getClicksPerSecondForFlow(targetFlow, currentState.smoothedPressure) / (float)maxPumpClicksPerSecond;

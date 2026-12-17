@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+constexpr float MAX_BREW_PRESSURE_BAR = 10.f;
+
 struct PressureControllerConfig {
   float kp = 0.10f;
   float ki = 0.05f;
