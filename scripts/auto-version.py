@@ -1,28 +1,21 @@
-# 09:32 15/03/2023 - change triggering comment
-import subprocess
+"""Identify firmware inputs even for local edits and exported sources."""
+import hashlib
+from pathlib import Path
 
 Import("env")
 
-def get_firmware_version_build_flag():
-  ret = subprocess.run(["git", "describe", "--always"], stdout=subprocess.PIPE, text=True)
+root = Path(env.subst("$PROJECT_DIR"))
+digest = hashlib.sha256()
+for pattern in ("platformio.ini", "extra_defines.ini", "src/**/*", "lib/Common/**/*", "scripts/*.py"):
+    for path in sorted(root.glob(pattern)):
+        if not path.is_file() or path.suffix not in {".ino", ".cpp", ".c", ".h", ".hpp", ".ini", ".py"}:
+            continue
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
 
-  if ret.returncode == 0:
-    build_version = ret.stdout.strip()
-  else:
-    build_version = ""
-    try:
-      with open('VERSION') as f:
-        build_version = f.readline().strip()
-    except:
-        pass
-
-    if build_version == "":
-      build_version = "nogit"
-
-  build_flag = "-D AUTO_VERSION=\\\"" + build_version + "\\\""
-  print ("\nFIRMWARE VERSION: " + build_version)
-  return (build_flag)
-
-env.Append(
-  BUILD_FLAGS=[get_firmware_version_build_flag()]
-)
+target = env.subst("$PIOENV")
+digest.update(target.encode())
+version = "G2-" + digest.hexdigest()[:12]
+print("Firmware source ID", version)
+env.Append(BUILD_FLAGS=['-DAUTO_VERSION=\\"' + version + '\\"',
+                        "-fmacro-prefix-map=" + str(root) + "=."])

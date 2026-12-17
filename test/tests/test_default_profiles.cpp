@@ -19,14 +19,17 @@ void test_default_profiles_are_blackpill_ordered(void) {
   TEST_ASSERT_EQUAL_STRING("Dark Roast Comfort", defaultsProfile[4].name);
 }
 
-void test_default_profiles_use_estimated_shot_stop_targets(void) {
+void test_default_profiles_stop_manually(void) {
   TEST_ASSERT_TRUE(eepromValuesValid(getEepromDefaults()));
   for (const auto &profile : defaultsProfile) {
-    TEST_ASSERT_TRUE(profile.stopOnWeightState);
+    TEST_ASSERT_FALSE(profile.stopOnWeightState);
     TEST_ASSERT_EQUAL_FLOAT(0.f, profile.preinfusionFilled);
   }
   TEST_ASSERT_EQUAL_UINT16(8, defaultsProfile[0].soakTimeFlow);
   TEST_ASSERT_EQUAL_FLOAT(0.f, defaultsProfile[0].soakBelowPressure);
+  TEST_ASSERT_EQUAL_FLOAT(0.f, defaultsProfile[3].soakAboveWeight);
+  TEST_ASSERT_EQUAL_FLOAT(0.6f, defaultsProfile[3].soakBelowPressure);
+  TEST_ASSERT_EQUAL_UINT16(30, defaultsProfile[3].soakTimeFlow);
 }
 
 void test_eeprom_v13_migration_preserves_custom_profiles_and_calibration() {
@@ -38,6 +41,8 @@ void test_eeprom_v13_migration_preserves_custom_profiles_and_calibration() {
   values = getEepromDefaults();
   values.pumpFlowAtZero = 0.235f;
   values.activeProfile = 3;
+  for (auto &p : values.profiles) p.stopOnWeightState = true;
+  values.profiles[3].soakAboveWeight = 5.f;
   values.profiles[0].preinfusionFilled = 600.f;
   values.profiles[0].soakBelowPressure = 4.f;
   values.profiles[0].name[23] = 'x'; // v13 did not zero trailing bytes
@@ -55,6 +60,56 @@ void test_eeprom_v13_migration_preserves_custom_profiles_and_calibration() {
   TEST_ASSERT_EQUAL_UINT8(3, values.activeProfile);
   record.checksum ^= 1u;
   TEST_ASSERT_FALSE(eepromRecordValid(record));
+}
+
+void test_v14_manual_soaks_apply_without_boot_write_and_preserve_custom_settings() {
+  using namespace fakeit;
+  ArduinoFakeReset();
+  When(Method(ArduinoFake(), millis)).AlwaysReturn(1234ul);
+  mockFlashStorage = {};
+  eepromMetadata_t saved{};
+  saved.version = EEPROM_DATA_VERSION;
+  auto &cfg = saved.values;
+  cfg = getEepromDefaults();
+  cfg.activeProfile = 1;
+  cfg.profiles[0].preinfusionFilled = 600.f;
+  cfg.profiles[0].soakBelowPressure = 4.f;
+  cfg.profiles[2].shotDose = 23.f;
+  cfg.profiles[3].preinfusionFilled = 650.f;
+  cfg.profiles[3].soakAboveWeight = 5.f;
+  cfg.profiles[4].setpoint = 92;
+  cfg.profiles[4].preinfusionFilled = 600.f;
+  saved.checksum = eepromCrc(saved);
+  std::memcpy(mockFlashStorage.flash.data(), &saved, sizeof(saved));
+  eepromInit();
+  auto live = eepromGetCurrentValues();
+  TEST_ASSERT_EQUAL_UINT(0, mockFlashStorage.writes);
+  TEST_ASSERT_EQUAL_UINT8(1, live.activeProfile);
+  for (int i = 0; i < MAX_PROFILES; ++i) {
+    const auto &expected = (i == 0 || i == 3) ? defaultsProfile[i] : cfg.profiles[i];
+    TEST_ASSERT_TRUE(sameProfile(expected, live.profiles[i]));
+  }
+  live.profiles[0].soakBelowPressure = 4.f;
+  live.profiles[3].soakAboveWeight = 5.f;
+  TEST_ASSERT_TRUE(eepromWrite(live));
+  eepromInit();
+  TEST_ASSERT_EQUAL_UINT(1, mockFlashStorage.writes);
+  TEST_ASSERT_TRUE(sameProfile(live.profiles[0], eepromGetCurrentValues().profiles[0]));
+  TEST_ASSERT_TRUE(sameProfile(live.profiles[3], eepromGetCurrentValues().profiles[3]));
+  ArduinoFakeReset();
+}
+
+void test_soak_edits_leave_nonmatching_profiles_alone() {
+  auto cfg = getEepromDefaults();
+  cfg.profiles[0].preinfusionFilled = 600.f;
+  cfg.profiles[0].soakBelowPressure = 1.5f;
+  cfg.profiles[3].preinfusionFilled = 650.f;
+  cfg.profiles[3].soakAboveWeight = 5.f;
+  std::strcpy(cfg.profiles[3].name, "Custom");
+  const auto original = cfg;
+  updateManualSoaks(cfg);
+  TEST_ASSERT_TRUE(sameProfile(original.profiles[0], cfg.profiles[0]));
+  TEST_ASSERT_TRUE(sameProfile(original.profiles[3], cfg.profiles[3]));
 }
 
 void test_eeprom_crc_and_range_checks_reject_bad_settings() {
@@ -273,9 +328,83 @@ void test_page_save_uses_visible_mode_and_keeps_hidden_profile_values() {
   }
 }
 
+void test_soak_save_tracks_live_mode_without_persisting_unsaved_switch() {
+  using namespace fakeit;
+  ArduinoFakeReset();
+  When(Method(ArduinoFake(), millis)).AlwaysReturn(1234ul);
+  mockFlashStorage = {};
+  auto saved = getEepromDefaults();
+  auto &bloom = saved.profiles[3];
+  bloom.preinfusionFlowState = true;
+  bloom.soakTimeFlow = 30;
+  bloom.soakTimePressure = 0;
+  bloom.stopOnWeightState = false;
+  TEST_ASSERT_TRUE(eepromWrite(saved));
+
+  auto edited = saved;
+  edited.activeProfile = 3;
+  edited.profiles[3].preinfusionFlowState = false;
+  edited.profiles[3].soakTimePressure = 12;
+  edited.steamSetPoint = 150;
+  mockFlashStorage.failWrite = true;
+  TEST_ASSERT_FALSE(saveSettingsPage(NextionPage::BrewSoak, edited));
+  TEST_ASSERT_EQUAL_UINT16(0, eepromGetCurrentValues().profiles[3].soakTimePressure);
+  mockFlashStorage.failWrite = false;
+  TEST_ASSERT_TRUE(saveSettingsPage(NextionPage::BrewSoak, edited));
+  const auto actual = eepromGetCurrentValues();
+  bloom.soakTimePressure = 12;
+  TEST_ASSERT_TRUE(sameProfile(bloom, actual.profiles[3]));
+  TEST_ASSERT_EQUAL_UINT8(saved.activeProfile, actual.activeProfile);
+  TEST_ASSERT_EQUAL_UINT16(saved.steamSetPoint, actual.steamSetPoint);
+  ArduinoFakeReset();
+}
+
+void test_power_loss_and_unchanged_page_save() {
+  using namespace fakeit;
+  ArduinoFakeReset();
+  When(Method(ArduinoFake(), millis)).AlwaysReturn(1234ul);
+  mockFlashStorage = {};
+  auto original = getEepromDefaults();
+  original.activeProfile = 1;
+  original.profiles[2].shotDose = 23.f;
+  original.profiles[4].setpoint = 92;
+  original.pumpFlowAtZero = 0.2501f;
+  TEST_ASSERT_TRUE(eepromWrite(original));
+  TEST_ASSERT_TRUE(saveSettingsPage(NextionPage::SettingsSystem, original));
+  TEST_ASSERT_EQUAL_UINT(1, mockFlashStorage.writes);
+  TEST_ASSERT_EQUAL_UINT(0, mockFlashStorage.backups);
+
+  auto edited = original;
+  edited.lcdSleep++;
+  mockFlashStorage.failBackup = true;
+  TEST_ASSERT_FALSE(saveSettingsPage(NextionPage::SettingsSystem, edited));
+  TEST_ASSERT_EQUAL_UINT(1, mockFlashStorage.writes);
+  mockFlashStorage.failBackup = false;
+  mockFlashStorage.interruptWrite = true;
+  TEST_ASSERT_FALSE(saveSettingsPage(NextionPage::SettingsSystem, edited));
+  mockFlashStorage.interruptWrite = false;
+  mockFlashStorage.initialized = false;
+  eepromInit();
+  auto restored = eepromGetCurrentValues();
+  TEST_ASSERT_EQUAL_UINT(2, mockFlashStorage.writes);
+  TEST_ASSERT_EQUAL_UINT(original.lcdSleep, restored.lcdSleep);
+  TEST_ASSERT_EQUAL_UINT(1, restored.activeProfile);
+  TEST_ASSERT_EQUAL_FLOAT(original.pumpFlowAtZero, restored.pumpFlowAtZero);
+  for (int i = 0; i < MAX_PROFILES; ++i)
+    TEST_ASSERT_TRUE(sameProfile(original.profiles[i], restored.profiles[i]));
+  TEST_ASSERT_TRUE(saveSettingsPage(NextionPage::SettingsSystem, edited));
+  mockFlashStorage.initialized = false;
+  eepromInit();
+  TEST_ASSERT_EQUAL_UINT(edited.lcdSleep, eepromGetCurrentValues().lcdSleep);
+  ArduinoFakeReset();
+}
+
 void runAllDefaultProfileTests(void) {
+  RUN_TEST(test_power_loss_and_unchanged_page_save);
   RUN_TEST(test_default_profiles_are_blackpill_ordered);
-  RUN_TEST(test_default_profiles_use_estimated_shot_stop_targets);
+  RUN_TEST(test_default_profiles_stop_manually);
+  RUN_TEST(test_v14_manual_soaks_apply_without_boot_write_and_preserve_custom_settings);
+  RUN_TEST(test_soak_edits_leave_nonmatching_profiles_alone);
   RUN_TEST(test_eeprom_v13_migration_preserves_custom_profiles_and_calibration);
   RUN_TEST(test_eeprom_crc_and_range_checks_reject_bad_settings);
   RUN_TEST(test_eeprom_skips_unchanged_settings_despite_unused_bytes);
@@ -285,4 +414,5 @@ void runAllDefaultProfileTests(void) {
   RUN_TEST(test_eeprom_rechecks_flash_before_skipping_a_save);
   RUN_TEST(test_page_save_keeps_live_edits_on_other_pages_out_of_flash);
   RUN_TEST(test_page_save_uses_visible_mode_and_keeps_hidden_profile_values);
+  RUN_TEST(test_soak_save_tracks_live_mode_without_persisting_unsaved_switch);
 }

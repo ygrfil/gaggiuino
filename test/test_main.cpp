@@ -7,6 +7,7 @@
 #include "./tests/test_pump.cpp"
 #include "./tests/test_predictive_weight.cpp"
 #include "./tests/test_temperature_control.cpp"
+#include "./tests/test_temperature_diagnostics.cpp"
 #include "./tests/test_pressure_sensor.cpp"
 #include "./tests/test_pressure_comparison.cpp"
 #include "./tests/test_startup_trace.cpp"
@@ -24,6 +25,7 @@ int main(int argc, char **argv) {
     runAllPumpTests();
     runAllPredictiveWeightTests();
     runAllTemperatureControlTests();
+    runAllTemperatureDiagnosticsTests();
     runAllPressureSensorTests();
     runAllPressureComparisonTests();
     runAllStartupTraceTests();

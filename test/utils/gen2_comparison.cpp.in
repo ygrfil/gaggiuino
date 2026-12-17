@@ -86,7 +86,7 @@ static void checkFill(const char* name, unsigned home, float temp, Input input,
   BoilerFill fork;
   SimpleKalmanFilter filter(0.6f, 0.6f, 0.1f);
   float raw = 0, filtered = 0;
-  int legacyReady = -1, forkReady = -1;
+  int legacyReady = -1, forkReady = -1, forkStart = -1;
   for (unsigned ms = 0; ms <= 14000; ++ms) {
     int count = 166;
     if (input == Input::Rise && ms >= 3200) count = 206;
@@ -106,11 +106,13 @@ static void checkFill(const char* name, unsigned home, float temp, Input input,
       fork.observe(previous, filtered);
     }
     const auto state = fork.update(ms, ms >= home, temp);
+    if (state == BoilerFill::State::FILLING && forkStart < 0) forkStart = int(ms);
     if (state == BoilerFill::State::READY && forkReady < 0) forkReady = int(ms);
     if (ms == 14000 && expectedFork < 0) assert(state == BoilerFill::State::FAILED);
   }
-  std::printf("%s: Gen 2 first pump %d, ready %d, fork ready %d\n",
-              name, gen2::firstPump, legacyReady, forkReady);
+  std::printf("%s: Gen 2 first pump %d, ready %d, fork first pump %d, ready %d\n",
+              name, gen2::firstPump, legacyReady, forkStart, forkReady);
+  assert(forkStart == (temp > 85 ? -1 : home > 3000 ? int(home) : 3000));
   assert(gen2::firstPump == expectedStart);
   assert(legacyReady == expectedLegacy && forkReady == expectedFork);
 }
@@ -121,7 +123,7 @@ int main() {
   checkFill("Hot start", 0, 86, Input::Flat, -1, 0, 0);
   checkFill("Pressure rises and settles", 0, 20, Input::Rise, 3000, 4001, 4001);
   checkFill("Flat signal", 0, 20, Input::Flat, 3000, 4001, 4001);
-  checkFill("Home at 7 s, flat signal", 7000, 20, Input::Flat, -1, 7000, 7000);
-  checkFill("Home at 9 s, flat signal", 9000, 20, Input::Flat, -1, 9000, 9000);
+  checkFill("Home at 7 s, flat signal", 7000, 20, Input::Flat, -1, 7000, 8001);
+  checkFill("Home at 9 s, flat signal", 9000, 20, Input::Flat, -1, 9000, 10001);
   checkFill("Unsettled signal", 0, 20, Input::Oscillating, 3000, 8000, 8000);
 }

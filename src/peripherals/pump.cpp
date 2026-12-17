@@ -14,6 +14,16 @@ float flowPerClickAtZeroBar = 0.f;
 int maxPumpClicksPerSecond = 0;
 float frequencyMultiplier = 0.f;
 PressureController pressureController;
+uint8_t commandedDuty = 0;
+
+void commandPump(uint8_t duty) {
+  commandedDuty = duty;
+  pump.set(duty);
+}
+}
+
+uint8_t pumpCommand() {
+  return commandedDuty;
 }
 
 // Initialising some pump specific specs, mainly:
@@ -56,12 +66,12 @@ void setPumpPressure(const float targetPressure, const float flowRestriction, co
     },
     millis()
   );
-  pump.set(static_cast<uint8_t>(pumpPct * PUMP_RANGE));
+  commandPump(static_cast<uint8_t>(pumpPct * PUMP_RANGE));
 }
 
 void setPumpOff(void) {
   pressureController.reset();
-  pump.set(0);
+  commandPump(0);
 }
 
 void setPumpFullOn(void) {
@@ -71,7 +81,7 @@ void setPumpFullOn(void) {
 void setPumpToRawValue(const uint8_t val) {
   // Open-loop commands must not carry a previous pressure integral into the next phase.
   pressureController.reset();
-  pump.set(val);
+  commandPump(val);
 }
 
 void pumpStopAfter(const uint8_t val) {

@@ -82,8 +82,16 @@ When the user requests a durable behavior change, record it here or in the relev
 - Prefer actively maintained technologies and avoid deprecated APIs or legacy approaches unless project constraints require them.
 - When adding features or improvements, do not add, tighten or restore firmware validation checks, timeouts or lockouts unless the owner explicitly requests that change. This includes ADC count range rejection and stopping outputs after 250 ms without a fresh pressure reading. Preserve existing baseline protections.
 - Preserve Gen 2 signed ADC acceptance, Kalman filtering, I²C retries through repeated transfer errors and startup fill completion.
-- Start each stage from the owner's working default `Blackpill-Gen2-pressure-c59cb2d7.bin` (SHA-256 `c59cb2d728b381f4f36bf46b02de94b21c75a6ec8e3f3a068f7799a6534aff0e`). Keep this reference unchanged. Add only requested changes, retain the original touchscreen unless requested, identify builds by SHA-256 and compare startup, pressure ADC and boiler fill with this baseline.
+- Keep manual shot stopping on all five profiles. Preserve programmed phases and the no-scales weight estimate without enabling automatic weight stops by default. Keep the owner's dose, brew temperatures and calibration when correcting profile settings.
+- Continue from the latest requested operating image and preserve its settings and original touchscreen. The owner-confirmed rollback is `Blackpill-Gen2-pressure-c59cb2d7.bin` (SHA-256 `c59cb2d728b381f4f36bf46b02de94b21c75a6ec8e3f3a068f7799a6534aff0e`). Keep this reference unchanged. Add only requested changes, retain the original touchscreen unless requested, identify builds by SHA-256 and compare startup, pressure ADC and boiler fill with this baseline.
 - For display-only fixes, verify the baseline against the owner's working binary and keep the build separate from unrelated firmware changes. Limit changes to displayed values and compare startup and fill behavior with the baseline.
+
+## Mac firmware updater
+
+- The updater can live anywhere. It reads firmware from the project at `~/Documents/Codex/gaggiuino` or the project folder specified by `GAGGIUINO_DIR`.
+
+- Double-click `Update-Gaggiuino.command` to choose an ST-Link image by local file creation time and SHA-256. Type `FLASH` to program, verify and reset. Use `Q` to preview without programming.
+- Save new Blackpill releases as `.pio/Blackpill-Gen2-<hash>.bin`. The menu includes legacy `firmware-*` and `before-adc-*` binaries and falls back to the tracked rollback if its local copy is missing. Keep full flash backups out of these patterns.
 
 ## Child DOX Index
 
@@ -94,7 +102,7 @@ When the user requests a durable behavior change, record it here or in the relev
 - `scales-calibration/AGENTS.md` - standalone scale calibration sketch and display binaries.
 - `scripts/AGENTS.md` - PlatformIO helpers, SD/filesystem packaging and Mac USB log capture.
 - `src/AGENTS.md` - primary STM32 Blackpill firmware and isolated bench diagnostics, with domain folders delegated to child DOX files.
-- `test/AGENTS.md` - native Unity tests, test helpers and the offline Gen 2 pressure and fill comparison.
+- `test/AGENTS.md` - native Unity tests, operating-loop replay, test helpers and the offline Gen 2 pressure and fill comparison.
 - `test-lib/AGENTS.md` - mocked Arduino and hardware libraries used by native tests.
 - `uart-esp/AGENTS.md` - standalone ESP UART diagnostic sketch.
 - `uart-stm/AGENTS.md` - standalone STM UART diagnostic sketch.

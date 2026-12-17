@@ -5,19 +5,66 @@
 #include "profiling_phases.h"
 #include "sensors_state.h"
 #include "../eeprom_data/eeprom_data.h"
+#include "../peripherals/pump.h"
 
 extern int preInfusionFinishedPhaseIdx;
 
 class PredictiveWeight {
+public:
+  struct Pulses {
+    long clicks = 0;
+    float volumeMl = 0.f;
+  };
+
 private:
+  Pulses pending;
+  long deferredClicks = 0;
+  float uncountedMl = 0.f;
   bool outputFlowStarted = false;
-  bool isForceStarted = false;
   float preinfusionPeak = 0.f;
   float puckResistance = 0.f;
   float previousPulseFlow = 0.f;
   uint32_t sincePulseMs = 0;
 
 public:
+  // Associate each group of pulses with the filtered pressure when collected.
+  // The flow controller still receives one total over its full sample interval.
+  void addPulses(long clicks, float filteredPressure) {
+    if (!clicks && !deferredClicks) return;
+    const float perClick = getPumpFlowPerClick(filteredPressure);
+    pending.clicks += clicks + deferredClicks;
+    pending.volumeMl += (clicks + deferredClicks) * perClick;
+    deferredClicks = 0;
+    uncountedMl += clicks * perClick;
+  }
+
+  // Settle pre-tare volume now. Compute their rate contribution at
+  // the next regular sample, exactly as if tare had never read the counter.
+  void captureBeforeTare(long clicks, float filteredPressure) {
+    deferredClicks += clicks;
+    uncountedMl += clicks * getPumpFlowPerClick(filteredPressure);
+  }
+
+  // A tare splits the weight total, never the controller's rate interval.
+  void settleVolume(SensorState& state) {
+    accumulate(state, uncountedMl);
+    uncountedMl = 0.f;
+  }
+
+  void tare(SensorState& state) {
+    settleVolume(state);
+    state.shotWeight = state.weight = 0.f;
+    state.weightFlow = state.smoothedWeightFlow = 0.f;
+    outputFlowStarted = false;
+    preinfusionPeak = puckResistance = 0.f;
+  }
+
+  Pulses takePulses() {
+    const auto sample = pending;
+    pending = {};
+    return sample;
+  }
+
   bool isOutputFlow() const {
     return outputFlowStarted;
   }
@@ -47,7 +94,7 @@ public:
         !std::isfinite(state.smoothedPumpFlow) || !std::isfinite(state.pumpClicks)) return;
 
     // Keep the calibrated 65 mL fallback for low-pressure shots.
-    if (isForceStarted || state.waterPumped >= 65.f) {
+    if (state.waterPumped >= 65.f) {
       outputFlowStarted = true;
       return;
     }
@@ -94,15 +141,18 @@ public:
     state.weight = state.shotWeight;
   }
 
-  void setIsForceStarted(bool value) {
-    isForceStarted = value;
+  // Graph tare starts counting immediately, including a partial final window.
+  void forceStart() {
+    outputFlowStarted = true;
   }
 
   void reset() {
+    pending = {};
+    deferredClicks = 0;
+    uncountedMl = 0.f;
     puckResistance = 0.f;
     previousPulseFlow = 0.f;
     sincePulseMs = 0;
-    isForceStarted = false;
     outputFlowStarted = false;
     preinfusionPeak = 0.f;
   }

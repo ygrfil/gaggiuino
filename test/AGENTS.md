@@ -6,6 +6,7 @@
 
 - `test_main.cpp` registers all test suites.
 - `gen2_comparison.py` runs the upstream pressure and boiler-fill routines with synthetic inputs on the host. Pin the Blackpill reference commit and build in a temporary directory.
+- `loop_replay.py` compiles the operating sketch against simulated peripherals and can run Clang analysis on those same sources.
 - `tests/` owns individual test suites.
 - `utils/` owns test helpers.
 
@@ -24,6 +25,7 @@
 # Verification
 
 - Run `pio test -e test` after modifying tests or tested logic.
+- After the operating build, run `python3 -B test/loop_replay.py` and repeat with `--analyze`.
 - With the complete Git history and all-pcb-stlink libraries installed, run `python3 -B test/gen2_comparison.py` to check ADC conversion and fill decisions against Gen 2.
 
 # Child DOX Index

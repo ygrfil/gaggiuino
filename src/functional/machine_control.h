@@ -98,7 +98,7 @@ public:
   }
 
   bool pauseForPressure(uint32_t uptime) {
-    if (uptime >= TIMEOUT_MS) return false;
+    if (uptime - fillStarted >= FILL_WINDOW_MS) return false;
     if (paused()) return true;
     if (state != State::FILLING || retried) return false;
     retried = true;
@@ -112,10 +112,16 @@ public:
       cancel();
       return state;
     }
-    // Gen 2 measures both thresholds from startup, even on a late Home page.
-    if (temperature > 85.f || uptime >= TIMEOUT_MS ||
-        (uptime > STARTUP_DELAY_MS + 1000 && settled)) return state = State::READY;
-    if (uptime >= STARTUP_DELAY_MS) state = State::FILLING;
+    if (temperature > 85.f) return state = State::READY;
+    if (state == State::WAITING) {
+      if (uptime < STARTUP_DELAY_MS) return state;
+      // The display may still be starting when the boot delay expires.
+      // Anchor both thresholds to the first pump command, including across a pause.
+      fillStarted = uptime;
+    }
+    const uint32_t elapsed = uptime - fillStarted;
+    if (elapsed >= FILL_WINDOW_MS || (elapsed > 1000 && settled)) return state = State::READY;
+    state = State::FILLING;
     return state;
   }
 
@@ -124,7 +130,8 @@ public:
   }
 
 private:
-  static constexpr uint32_t TIMEOUT_MS = 8000;
+  static constexpr uint32_t FILL_WINDOW_MS = 5000;
+  uint32_t fillStarted = 0;
   State state = State::WAITING;
   bool retried = false;
   bool settled = false;

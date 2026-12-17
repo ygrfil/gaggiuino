@@ -26,6 +26,36 @@ enum class NextionPage: uint8_t {
 };
 
 namespace lcd {
+inline uint32_t pumpCalibrationUnits(float value) {
+  return static_cast<uint32_t>(std::lround(value * 10000.f));
+}
+
+// Messages are firmware string literals. Keep the first pending fault of each
+// kind and the most recent save result. Ordinary status updates can be dropped.
+enum class Notice { Temperature, Pressure, Settings, Status };
+
+class PopupQueue {
+  const char* pending[static_cast<unsigned>(Notice::Status)]{};
+  uint32_t last = 0;
+public:
+  const char* next(uint32_t now, const char* text = nullptr, Notice kind = Notice::Status) {
+    if (kind != Notice::Status) {
+      auto& slot = pending[static_cast<unsigned>(kind)];
+      if (!slot || kind == Notice::Settings) slot = text;
+      text = nullptr;
+    }
+    if (now - last <= 1150) return nullptr;
+    for (auto& slot : pending) {
+      if (!slot) continue;
+      text = slot;
+      slot = nullptr;
+      break;
+    }
+    if (text) last = now;
+    return text;
+  }
+};
+
 // sendme reports the page directory order in nextion-lcd.HMI/main.HMI.
 // The #P page events use a different numbering scheme. Splash, popup and
 // keyboards have no stable operating mode, so wait for an ordinary page.

@@ -11,6 +11,7 @@ extern volatile NextionPage lcdLastCurrentPageId;
 
 void lcdInit(void);
 bool lcdReady(void);
+void lcdHighlightProfile(uint8_t index);
 void lcdUploadProfile(eepromValues_t &eepromCurrentValues);
 void lcdUploadCfg(eepromValues_t &eepromCurrentValues);
 void uploadPageCfg(eepromValues_t &eepromCurrentValues, SystemState &sys);
@@ -22,9 +23,7 @@ bool lcdFetchCurrentProfile(eepromValues_t & settings);
 bool lcdFetchLed(eepromValues_t & settings);
 bool lcdFetchPage(eepromValues_t &settings, NextionPage page, int targetProfile);
 bool lcdGetSelectedProfile(uint8_t &profile);
-bool lcdGetPreinfusionFlowState(bool &state);
-bool lcdGetProfileFlowState(bool &state);
-bool lcdGetTransitionFlowState(bool &state);
+bool lcdSwitchMode(eepromValues_t &settings);
 int lcdGetSelectedOperationalMode(void);
 bool lcdGetManualFlowVol(int &tenths);
 void lcdResetManualFlow();
@@ -40,7 +39,7 @@ void lcdSetUpTime(uint32_t seconds);
 void lcdSetTankWaterLvl(uint16_t val);
 
 void lcdShowDebug(int val1, int val2);
-void lcdShowPopup(const char *msg);
+void lcdShowPopup(const char *msg, lcd::Notice kind = lcd::Notice::Status);
 
 void lcdBrewTimerStart(void);
 void lcdBrewTimerStop(void);

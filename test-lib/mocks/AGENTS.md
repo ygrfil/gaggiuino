@@ -12,6 +12,7 @@
 - Do not add behavior that makes native tests pass while contradicting realistic call order or value semantics.
 - The ADS1015 mock tracks connection checks, read-and-clear errors, priming reads, mode requests and single-shot completion. Pressure tests simulate checked transfers of left-aligned conversion words and configuration through Wire.
 - The PSM mock records commanded power. Keep heater and valve pins distinct for output assertions.
+- Simulate interrupted backup and primary writes independently. Preserve physical contents through a simulated cache reset.
 - The STM32 flash mock separates the EEPROM buffer from flash. Model failed writes in the buffer and count physical write attempts and reloads.
 
 # Work Guidance

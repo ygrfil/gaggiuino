@@ -115,3 +115,8 @@ inline bool stageSettingsPage(NextionPage page, const eepromValues_t &edited, ee
   }
   return true;
 }
+
+inline bool saveSettingsPage(NextionPage page, const eepromValues_t &edited) {
+  auto stored = eepromGetCurrentValues();
+  return stageSettingsPage(page, edited, stored) && eepromSaveIfChanged(stored);
+}

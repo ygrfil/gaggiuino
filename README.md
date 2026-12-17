@@ -9,7 +9,11 @@
 
 ## Fork Summary
 
-The owner-confirmed default for `all-pcb-stlink` is [Blackpill Gen 2 pressure c59cb2d7](Blackpill-Gen2-pressure-c59cb2d7.bin). Compare a rebuild with `cmp Blackpill-Gen2-pressure-c59cb2d7.bin .pio/build/all-pcb-stlink/firmware.bin`.
+The owner-confirmed rollback image is [Blackpill Gen 2 pressure c59cb2d7](Blackpill-Gen2-pressure-c59cb2d7.bin), tagged `firmware-c59cb2d7`. The current `all-pcb-stlink` build adds temperature diagnostics, profile and settings corrections, and pressure-aware pulse estimates. The G2 label identifies the source inputs. Use `shasum -a 256` for the exact binary.
+
+The original touchscreen remains compatible. Mode changes capture outgoing edits, the System page rounds pump calibration to four decimal places, and fault and save messages wait for an available popup. Taring during a shot keeps the controller's flow sampling on its normal schedule.
+
+On the 512 KiB Blackpill F411CE, the operating build reserves the upper 256 KiB for settings. Unchanged page and profile saves skip flash programming. Before replacing a valid primary record in sector 7, the firmware verifies a backup of that record in sector 6. If the primary is damaged, startup can recover the preceding settings. Recovered v14 settings are written back on the next explicit save. The backup is created on a changed save, not at boot. A full-chip erase removes both records.
 
 This fork starts from the original `release/stm32-blackpill` Gaggiuino branch and is narrowed to one hardware target only:
 
@@ -35,8 +39,8 @@ It is intentionally a clean-break firmware fork for this machine, not a compatib
   - MCU and display stay alive for wake/resume
 - Updated default brew profiles with `Rao Best Practice` first.
 - Validate display settings before use and verify settings writes against flash. EEPROM v14 protects the record with CRC-32.
-- Explicit page and profile saves use a verified flash write, even for unchanged settings.
-
+- Tap a profile once to remember it after power-off. A repeated tap skips the write. Loading factory defaults is temporary. If the screen says “Choice not saved”, tap the profile again to retry.
+- Page saves take effect immediately after flash verification. Only the displayed page is saved. Changing preinfusion mode refreshes the shared soak time and the visible mode determines which duration is saved.
 - Updated the Blackpill dependency baseline in PlatformIO.
 
 ## Default Profiles
@@ -48,12 +52,24 @@ The shipped profile order is:
 4. `Blooming Espresso`
 5. `Dark Roast Comfort`
 
-The stock Rao profile now holds the full eight-second soak. Optional pumped-volume exits are disabled in the stock profiles. For automatic shots the estimate counts each pump pulse once after output is detected. Smoothing affects the displayed rate and controller, while the accumulated amount uses the existing pump curve. Manual flow uses its own output detection, independent of the selected profile.
+All five defaults use the brew switch to stop the shot. Profile phases still run automatically. Rao holds its eight-second soak. Blooming ends its soak after 30 seconds or when raw and filtered pressure are both below 0.6 bar. It no longer uses estimated weight to end the soak.
+
+The owner's manual-stop slots with the old exit pairs (Rao 600 mL and 4 bar, Blooming 650 mL and 5 g) load with those pairs disabled. The corrections take effect in memory without a v14 boot write. The next explicit settings or profile save persists them. Other settings, including dose, brew temperature and calibration, stay as saved. A factory reset is unnecessary.
+
+Pulse volume uses the filtered pressure at each collection, normally every 10 ms. The controller still updates flow every 50 ms. Ending a shot or taring accounts for the partial interval once. Estimated weight starts at detected output or graph tare. It cannot measure passive drips. Manual flow uses its own output detection.
+
+## Temperature fault trace
+
+The operating firmware distinguishes `TEMP HIGH`, `TEMP LOW`, `TEMP INVALID`, `TC OPEN`, `TC SHORT GND`, `TC SHORT VCC` and `TC MULTIPLE`. The controller reads the temperature and fault bits in one MAX31855 transfer. Steam control and the 170 °C raw cutoff are unchanged. A pending temperature warning takes priority over ordinary status messages.
+
+The first temperature fault per boot freezes up to 40 preceding samples (about four seconds) plus the failing sample in RAM. Reset or power loss clears the trace. In an electrically isolated service setup, a 115200 baud USB CDC terminal with DTR asserted receives the trace after shutdown. Close and reopen the terminal to replay. Do not connect a computer directly to an energized machine or keep a malfunctioning machine powered to retrieve a trace.
+
+Save the lines from `TEMP_TRACE BEGIN` through `TEMP_TRACE END`. The CSV contains uptime in ms, the raw hexadecimal word, signed quarter degrees, offset, steam and brew setpoints, switches (brew 1, steam 2, hot water 4), heater pin and commanded pump percent. Divide the quarter-degree count by four for raw °C only when bits 0–2 are clear. The output columns show commanded states going into the sample. The separate startup logger uses a different protocol.
 
 ## Operating limits
 
-- Start with switches off and Home selected. Above 85 °C startup skips filling. Otherwise the pump runs at 35% from three seconds after startup. After four seconds, a filtered pressure change strictly between −0.001 and +0.02 bar completes startup. At eight seconds startup completes even if pressure has not settled. A flat signal can satisfy this check. Completion does not confirm water level.
-- An ADC configuration or format fault can pause filling once. Recovery requires 250 ms of fresh readings with switches off on Home and keeps the original eight-second deadline. Cancellation or an unresolved interruption can still display `CHECK BOILER FILL` and require a restart.
+- Start with switches off and Home selected. Above 85 °C startup skips filling. Otherwise the pump starts at 35% once the display and sensors are ready and at least three seconds have elapsed since startup. A slow touchscreen cannot use up the fill window. After more than one second from the first pump command, a filtered pressure change strictly between −0.001 and +0.02 bar completes startup. The fill ends five seconds after the first command even if pressure has not settled. A flat signal can satisfy this check. Completion does not confirm water level.
+- An ADC configuration or format fault can pause filling once. Recovery requires 250 ms of fresh readings with switches off on Home and keeps the original five-second fill deadline. Cancellation or an unresolved interruption can still display `CHECK BOILER FILL` and require a restart.
 - During startup, either raw or filtered pressure at 10 bar blocks operation. After a high reading, both must remain below 10 bar for three seconds with all switches off before startup can proceed. Reaching the limit during filling interrupts the fill.
 - The pump pauses when either raw or filtered pressure reaches the phase limit. Light Roast Flow uses 2.5 bar during preinfusion and 9 bar during extraction. Manual flow and phases without a lower pressure limit use a 10-bar ceiling.
 - Rao and Blooming Espresso enter soak when pressure reaches the preinfusion target. If pressure is already that high at the start, the pump waits for it to fall first. `PRESSURE NOT DOWN` stops the shot if it stays high through the preinfusion deadline.
@@ -77,6 +93,9 @@ Native tests:
 
 ```bash
 pio test -e test
+python3 -B test/gen2_comparison.py
+python3 -B test/loop_replay.py
+python3 -B test/loop_replay.py --analyze
 ```
 
 ## USB startup logger
@@ -137,5 +156,5 @@ pio run -e all-pcb-stlink && dfu-util -a 0 -s 0x08000000:leave -D .pio/build/all
 ```
 
 ## Notes
-- Valid v13 settings migrate to v14, retaining calibration and customized profiles. Only unmodified factory copies of Rao, Blooming and Dark Roast receive corrected defaults. Invalid or unsupported records reset to defaults. A flash erase also removes stored settings.
+- Valid v13 settings migrate to v14, retaining calibration. Unmodified v13 factory copies of Rao, Blooming and Dark Roast receive corrected defaults. The manual-stop corrections above also apply to matching older settings. Invalid or unsupported records reset to defaults. A flash erase also removes stored settings.
 - Verify startup fill, switch release, the local display, steam performance and saved settings on the actual machine. Compare estimated stops with a weighed cup before changing calibration.

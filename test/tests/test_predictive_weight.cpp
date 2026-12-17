@@ -127,7 +127,7 @@ void test_predictive_weight_counts_each_pulse_once() {
   Profile profile;
   PhaseProfiler profiler(profile);
   eepromValues_t cfg{};
-  estimate.setIsForceStarted(true);
+  estimate.forceStart();
   estimate.update(sample, profiler.getCurrentPhase(), cfg, true);
   sample.smoothedPumpFlow = 1.3236f;
   for (int i = 0; i < 60; ++i) {
@@ -144,6 +144,49 @@ void test_predictive_weight_counts_each_pulse_once() {
   TEST_ASSERT_EQUAL_FLOAT(before.shotWeight, sample.shotWeight);
   TEST_ASSERT_EQUAL_FLOAT(before.waterPumped, sample.waterPumped);
   TEST_ASSERT_EQUAL_FLOAT(0.f, sample.weightFlow);
+}
+
+void test_flow_window_uses_pressure_at_each_pulse() {
+  pumpInit(50, 0.2225f);
+  PredictiveWeight estimate;
+  // 50 ms window with three pulses at 20 ms spacing. The final pressure
+  // alone would give 0.398920 mL and miss the earlier, larger pulses.
+  estimate.addPulses(1, 2.f);
+  estimate.addPulses(0, 2.2f);
+  estimate.addPulses(1, 2.4f);
+  estimate.addPulses(0, 2.6f);
+  estimate.addPulses(1, 2.8f);
+  const auto sample = estimate.takePulses();
+  TEST_ASSERT_EQUAL(3, sample.clicks);
+  TEST_ASSERT_FLOAT_WITHIN(0.000001f, 0.42996914f, sample.volumeMl);
+
+  estimate.addPulses(1, 2.8f);
+  estimate.addPulses(1, 2.4f);
+  estimate.addPulses(1, 2.f);
+  TEST_ASSERT_FLOAT_WITHIN(0.000001f, sample.volumeMl, estimate.takePulses().volumeMl);
+  const auto empty = estimate.takePulses();
+  TEST_ASSERT_EQUAL(0, empty.clicks);
+  TEST_ASSERT_EQUAL_FLOAT(0.f, empty.volumeMl);
+}
+
+void test_partial_pulse_window_preserves_volume_across_tare() {
+  pumpInit(60, 0.2225f);
+  PredictiveWeight estimate;
+  SensorState state{};
+  estimate.addPulses(2, 6.f);
+  estimate.accumulate(state, estimate.takePulses().volumeMl);
+  TEST_ASSERT_EQUAL_FLOAT(0.f, state.shotWeight);
+  TEST_ASSERT_FLOAT_WITHIN(0.000001f, 0.13828f, state.waterPumped);
+  estimate.reset();
+
+  estimate.forceStart();
+  estimate.addPulses(1, 9.f);
+  estimate.accumulate(state, estimate.takePulses().volumeMl);
+  TEST_ASSERT_FLOAT_WITHIN(0.000001f, 0.04412f, state.shotWeight);
+  TEST_ASSERT_FLOAT_WITHIN(0.000001f, 0.18240f, state.waterPumped);
+  estimate.addPulses(1, 9.f);
+  estimate.reset();
+  TEST_ASSERT_EQUAL(0, estimate.takePulses().clicks);
 }
 
 void test_sparse_pulses_allow_steady_pressure_output_without_counting_empty_windows() {
@@ -177,11 +220,33 @@ void test_sparse_pulses_allow_steady_pressure_output_without_counting_empty_wind
   TEST_ASSERT_FALSE(estimate.isOutputFlow());
 }
 
+void test_tare_preserves_controller_window() {
+  pumpInit(50, 0.2225f);
+  PredictiveWeight estimate;
+  SensorState state{};
+  estimate.forceStart();
+  estimate.addPulses(1, 4.f);
+  estimate.captureBeforeTare(1, 4.f);
+  estimate.tare(state);
+  estimate.forceStart();
+  estimate.addPulses(1, 6.f);
+  const auto rates = estimate.takePulses();
+  estimate.settleVolume(state);
+  estimate.settleVolume(state);
+  TEST_ASSERT_EQUAL(3, rates.clicks);
+  TEST_ASSERT_EQUAL_FLOAT(getPumpFlowPerClick(4.f) + 2 * getPumpFlowPerClick(6.f), rates.volumeMl);
+  TEST_ASSERT_EQUAL_FLOAT(2 * getPumpFlowPerClick(4.f) + getPumpFlowPerClick(6.f), state.waterPumped);
+  TEST_ASSERT_EQUAL_FLOAT(getPumpFlowPerClick(6.f), state.shotWeight);
+}
+
 void runAllPredictiveWeightTests() {
+  RUN_TEST(test_tare_preserves_controller_window);
   RUN_TEST(test_predictive_weight_waits_for_valid_steady_flow);
   RUN_TEST(test_predictive_weight_tracks_flow_preinfusion_into_pressure_soak);
   RUN_TEST(test_preinfusion_peak_between_flow_samples_counts_only_after_pressure_drops);
   RUN_TEST(test_manual_flow_is_independent_of_selected_profile);
   RUN_TEST(test_predictive_weight_counts_each_pulse_once);
+  RUN_TEST(test_flow_window_uses_pressure_at_each_pulse);
+  RUN_TEST(test_partial_pulse_window_preserves_volume_across_tare);
   RUN_TEST(test_sparse_pulses_allow_steady_pressure_output_without_counting_empty_windows);
 }

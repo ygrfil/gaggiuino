@@ -82,7 +82,27 @@ void test_lcd_weight_format_has_room_for_units() {
   TEST_ASSERT_FALSE(lcd::formatWeight(tooShort, 100.f));
 }
 
+void test_lcd_calibration_roundtrip() {
+  for (uint32_t i = 2100; i <= 3100; ++i)
+    TEST_ASSERT_EQUAL_UINT32(i, lcd::pumpCalibrationUnits(i / 10000.f));
+}
+
+void test_lcd_fault_survives_fill_popup() {
+  lcd::PopupQueue queue;
+  TEST_ASSERT_EQUAL_STRING("Filling boiler!", queue.next(3000, "Filling boiler!"));
+  TEST_ASSERT_NULL(queue.next(3010, "PRESS I2C READ", lcd::Notice::Pressure));
+  TEST_ASSERT_NULL(queue.next(3040, "TC OPEN", lcd::Notice::Temperature));
+  TEST_ASSERT_NULL(queue.next(3050, "Settings not saved", lcd::Notice::Settings));
+  TEST_ASSERT_NULL(queue.next(4150));
+  TEST_ASSERT_EQUAL_STRING("TC OPEN", queue.next(4151, "Filling boiler!"));
+  TEST_ASSERT_EQUAL_STRING("PRESS I2C READ", queue.next(5302));
+  TEST_ASSERT_EQUAL_STRING("Settings not saved", queue.next(6453));
+  TEST_ASSERT_NULL(queue.next(7604));
+}
+
 void runAllLcdTests() {
+  RUN_TEST(test_lcd_fault_survives_fill_popup);
+  RUN_TEST(test_lcd_calibration_roundtrip);
   RUN_TEST(test_lcd_sentinel_and_narrowing);
   RUN_TEST(test_lcd_native_page_numbers_do_not_alias_home);
   RUN_TEST(test_lcd_receives_complete_frames_only);

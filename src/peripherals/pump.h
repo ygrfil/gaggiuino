@@ -11,6 +11,8 @@ constexpr uint8_t PUMP_RANGE = 100;
 
 void pumpInit(const int powerLineFrequency, const float pumpFlowAtZero);
 void resetPumpPressureControl(void);
+// Last commanded duty for the fault trace. This is not a measured flow.
+uint8_t pumpCommand();
 void setPumpPressure(const float targetPressure, const float flowRestriction, const SensorState &currentState);
 void setPumpOff(void);
 void setPumpFullOn(void);

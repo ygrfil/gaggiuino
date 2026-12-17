@@ -4,7 +4,7 @@
 
 # Ownership
 
-- `auto-version.py` generates firmware version metadata during PlatformIO builds.
+- `auto-version.py` hashes the target, firmware sources, build configuration and Python scripts for the displayed source ID. Normalize the project path in compiler macros. Use the finished binary SHA-256 for exact identification.
 - `custom-src-dir.py` customizes PlatformIO source directory behavior.
 - `make-sd.sh` builds or packages SD/filesystem artifacts.
 - `capture_startup.py` receives bench reports. `test_capture_startup.py` exercises the protocol and serial connection with pseudo-terminals.

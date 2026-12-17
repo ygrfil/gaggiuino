@@ -49,8 +49,11 @@ void test_fill_gen2_timing() {
   TEST_ASSERT_TRUE(fill.update(4000, true, 20) == State::FILLING);
   TEST_ASSERT_TRUE(fill.update(4001, true, 20) == State::READY);
   BoilerFill late;
+  late.observe(0.f, 0.f);
   TEST_ASSERT_TRUE(late.update(9000, false, 20) == State::WAITING);
-  TEST_ASSERT_TRUE(late.update(9100, true, 20) == State::READY);
+  TEST_ASSERT_TRUE(late.update(9100, true, 85) == State::FILLING);
+  TEST_ASSERT_TRUE(late.update(10100, true, 85) == State::FILLING);
+  TEST_ASSERT_TRUE(late.update(10101, true, 85) == State::READY);
   BoilerFill warm;
   TEST_ASSERT_TRUE(warm.update(0, true, 86) == State::READY);
 }
@@ -58,14 +61,28 @@ void test_fill_gen2_timing() {
 void test_fill_gen2_settling_and_timeout() {
   using State = BoilerFill::State;
   BoilerFill fill;
+  fill.update(3000, true, 20);
   fill.observe(0.f, 0.02f);
   TEST_ASSERT_TRUE(fill.update(4001, true, 20) == State::FILLING);
   fill.observe(0.001f, 0.f);
   TEST_ASSERT_TRUE(fill.update(7999, true, 20) == State::FILLING);
   TEST_ASSERT_TRUE(fill.update(8000, true, 20) == State::READY);
   BoilerFill rising;
+  rising.update(3000, true, 20);
   rising.observe(0.f, 0.019f);
   TEST_ASSERT_TRUE(rising.update(4100, true, 20) == State::READY);
+}
+
+void test_late_fill_pause_preserves_deadline() {
+  using State = BoilerFill::State;
+  BoilerFill fill;
+  TEST_ASSERT_TRUE(fill.update(9000, true, 20) == State::FILLING);
+  TEST_ASSERT_TRUE(fill.pauseForPressure(9200));
+  TEST_ASSERT_TRUE(fill.update(9600, true, 20) == State::FILLING);
+  TEST_ASSERT_TRUE(fill.update(13999, true, 20) == State::FILLING);
+  TEST_ASSERT_TRUE(fill.update(14000, true, 20) == State::READY);
+  BoilerFill hot;
+  TEST_ASSERT_TRUE(hot.update(9000, true, 86) == State::READY);
 }
 
 void test_fill_recovery_keeps_deadline_and_cancellation() {
@@ -186,6 +203,7 @@ void runAllMachineControlTests() {
   RUN_TEST(test_switch_clocks_are_independent_across_rollover);
   RUN_TEST(test_switch_release_requires_a_continuous_off_interval);
   RUN_TEST(test_fill_gen2_timing);
+  RUN_TEST(test_late_fill_pause_preserves_deadline);
   RUN_TEST(test_fill_gen2_settling_and_timeout);
   RUN_TEST(test_fill_recovery_keeps_deadline_and_cancellation);
   RUN_TEST(test_intermittent_pressure_recovery_does_not_restart_fill_on_one_valid_sample);

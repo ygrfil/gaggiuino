@@ -32,6 +32,9 @@ bool pressureReady = false;
 bool displayConfigured = false;
 bool pageReady = false;
 float rawTemperature = NAN;
+uint32_t temperatureFrame = 0;
+temperature_log::Trace temperatureTrace;
+const char* temperatureFault = nullptr;
 const char* releaseRequired = nullptr;
 
 #ifdef TOF_VL53L0X
@@ -64,7 +67,17 @@ static bool anySwitchOn() {
   return currentState.brewSwitchState || currentState.steamSwitchState || currentState.hotWaterSwitchState;
 }
 
+// Settle the incomplete flow interval on release. Maintenance uses
+// the same pump counter and must not contribute to a shot.
+static void finishFlowWindow() {
+  if (selectedOperationalMode == OPERATION_MODES::OPMODE_descale ||
+      selectedOperationalMode == OPERATION_MODES::OPMODE_flush) return;
+  predictiveWeight.addPulses(getAndResetClickCounter(), currentState.smoothedPressure);
+  predictiveWeight.settleVolume(currentState);
+}
+
 static void endBrew() {
+  finishFlowWindow();
   brewActive = false;
   lcdResetManualFlow();
   currentState.pumpFlow = currentState.smoothedPumpFlow = 0.f;
@@ -84,10 +97,10 @@ static void stopOperation(const char* reason) {
   boilerFill.cancel();
   systemState.boilerFillActive = false;
   if (brewActive) endBrew();
-  if (anySwitchOn()) releaseRequired = reason;
+  if (anySwitchOn()) releaseRequired = temperatureFault ? temperatureFault : reason;
   if (lcdReady()) {
     lcdTargetState((int)HEATING::MODE_brew);
-    if (reason && *reason) lcdShowPopup(reason);
+    if (reason && *reason) lcdShowPopup(reason, reason == temperatureFault ? lcd::Notice::Temperature : lcd::Notice::Status);
   }
 }
 
@@ -125,13 +138,26 @@ static const char* readSensors(uint32_t now, PressureUpdate& update) {
   // Catch a stalled control loop before replacing its old timestamps.
   const bool missedDeadline = now - currentState.temperatureSampleMs >= SENSOR_STALE_MS;
   if (missedDeadline) stopOutputs();
-  if (now - currentState.temperatureSampleMs >= GET_KTYPE_READ_EVERY) {
-    rawTemperature = thermocoupleRead();
+  const bool sampled = now - currentState.temperatureSampleMs >= GET_KTYPE_READ_EVERY;
+  if (sampled) {
+    temperatureFrame = thermocoupleFrame();
+    rawTemperature = temperature_log::celsius(temperatureFrame);
     currentState.temperatureSampleMs = now;
   }
   currentState.temperature = rawTemperature - runningCfg.offsetTemp;
   currentState.waterTemperature = currentState.temperature;
-  if (!isRawTemperatureValid(rawTemperature) || currentState.temperature <= 0.f) return "TEMP READ ERROR";
+  const bool failed = !isRawTemperatureValid(rawTemperature) || currentState.temperature <= 0.f;
+  if (failed && !temperatureFault)
+    temperatureFault = temperature_log::message(temperatureFrame, rawTemperature, MAX_SENSOR_TEMP);
+  if (sampled || failed) {
+    // Record the commands in effect when we sampled, before switching off.
+    const uint8_t switches = currentState.brewSwitchState | (currentState.steamSwitchState << 1) |
+      (currentState.hotWaterSwitchState << 2);
+    temperatureTrace.record({now, temperatureFrame, runningCfg.offsetTemp, runningCfg.steamSetPoint,
+      ACTIVE_PROFILE(runningCfg).setpoint, switches, uint8_t(digitalRead(relayPin)), pumpCommand()},
+      failed ? temperatureFault : nullptr);
+  }
+  if (failed) return temperatureFault;
 
   static uint32_t lastAttempt;
   uint32_t elapsed = now - pressureTimer;
@@ -157,13 +183,13 @@ static const char* readSensors(uint32_t now, PressureUpdate& update) {
     const char* recovered;
     pressureReady = getPressure(currentState.pressure, &recovered);
     if (pressureReady) {
-      if (recovered && !alreadyReported) lcdShowPopup(recovered);
+      if (recovered && !alreadyReported) lcdShowPopup(recovered, lcd::Notice::Pressure);
       pressureTimer = now;
       update = PressureUpdate::FRESH;
     } else if (pressureTransportFailed()) {
       // Keep the last measurement and timestamp. Never filter a failed transfer.
       pressureReady = true;
-      if (!alreadyReported) lcdShowPopup(pressureFault());
+      if (!alreadyReported) lcdShowPopup(pressureFault(), lcd::Notice::Pressure);
     }
   }
   if (!pressureReady) {
@@ -194,6 +220,10 @@ static const char* readSensors(uint32_t now, PressureUpdate& update) {
 
 static void calculateWeightAndFlow(uint32_t now, bool manual) {
   const uint32_t elapsed = now - flowTimer;
+  // Collect on each pressure sample, and at the flow boundary even during
+  // I²C retries. Never apply the last pressure to the entire 50 ms window.
+  if (pressureTimer == now || elapsed >= REFRESH_FLOW_EVERY)
+    predictiveWeight.addPulses(getAndResetClickCounter(), currentState.smoothedPressure);
   if (elapsed < REFRESH_FLOW_EVERY) {
     if (!manual && phaseProfiler.getCurrentPhase().getIndex() < preInfusionFinishedPhaseIdx)
       predictiveWeight.observePressure(currentState);
@@ -201,16 +231,14 @@ static void calculateWeightAndFlow(uint32_t now, bool manual) {
   }
   flowTimer = now;
   const float seconds = elapsed / 1000.f;
-  const long clicks = getAndResetClickCounter();
-  currentState.pumpClicks = clicks / seconds;
-  // Integrate each pulse once. Filtering is for the controller and rate display.
-  const float pumpedWater = clicks * getPumpFlowPerClick(currentState.smoothedPressure);
-  currentState.pumpFlow = pumpedWater / seconds;
+  const auto pulses = predictiveWeight.takePulses();
+  currentState.pumpClicks = pulses.clicks / seconds;
+  currentState.pumpFlow = pulses.volumeMl / seconds;
   currentState.smoothedPumpFlow = smoothPumpFlow.updateEstimate(currentState.pumpFlow);
-  currentState.pumpFlowChangeSpeed = predictiveWeight.flowChangeSpeed(currentState.smoothedPumpFlow, clicks, elapsed);
+  currentState.pumpFlowChangeSpeed = predictiveWeight.flowChangeSpeed(currentState.smoothedPumpFlow, pulses.clicks, elapsed);
 
   predictiveWeight.update(currentState, phaseProfiler.getCurrentPhase(), runningCfg, manual);
-  predictiveWeight.accumulate(currentState, pumpedWater);
+  predictiveWeight.settleVolume(currentState);
 }
 
 static void lcdRefresh(uint32_t now) {
@@ -479,6 +507,7 @@ static bool pageValuesRefresh() {
 }
 
 static void updateDisplaySettings() {
+  static bool highlightPending = false;
   if (!lcdReady()) {
     displayConfigured = pageReady = false;
     return;
@@ -487,8 +516,13 @@ static void updateDisplaySettings() {
     stopOutputs();
     lcdUploadCfg(runningCfg);
     displayConfigured = true;
+    highlightPending = true;
   }
   if (anySwitchOn() || systemState.boilerFillActive || brewActive) return;
+  if (highlightPending && systemState.startupInitFinished && lcdCurrentPageId == NextionPage::Home) {
+    lcdHighlightProfile(runningCfg.activeProfile);
+    highlightPending = false;
+  }
   static uint32_t lastFailure;
   if (!pageReady && lastFailure && millis() - lastFailure < 1000) return;
   if (!pageReady || lcdCurrentPageId != lcdLastCurrentPageId) {
@@ -502,80 +536,80 @@ static void updateDisplaySettings() {
 
 void lcdSaveSettingsTrigger() {
   if (!beginSettingsRead()) return;
-  auto stored = eepromGetCurrentValues();
-  const bool ok = lcdFetchPage(stored, lcdCurrentPageId, runningCfg.activeProfile) && eepromWrite(stored);
-  lcdShowPopup(ok ? "Update successful!" : "Settings not saved");
+  const auto page = lcdCurrentPageId;
+  auto candidate = runningCfg;
+  if (!lcdFetchPage(candidate, page, candidate.activeProfile) || !saveSettingsPage(page, candidate))
+    return lcdShowPopup("Settings not saved", lcd::Notice::Settings);
+  applySettings(candidate);
+  lcdShowPopup("Update successful!", lcd::Notice::Settings);
 }
 
 void lcdSaveProfileTrigger() {
   if (!beginSettingsRead()) return;
   auto stored = eepromGetCurrentValues();
-  if (!lcdFetchCurrentProfile(stored) || !eepromWrite(stored)) return lcdShowPopup("Profile not saved");
+  if (!lcdFetchCurrentProfile(stored) || !eepromSaveIfChanged(stored)) return lcdShowPopup("Profile not saved", lcd::Notice::Settings);
   runningCfg.activeProfile = stored.activeProfile;
   ACTIVE_PROFILE(runningCfg) = ACTIVE_PROFILE(stored);
   updateProfilerPhases();
-  lcdShowPopup("Update successful!");
+  lcdShowPopup("Update successful!", lcd::Notice::Settings);
 }
 
 void lcdResetSettingsTrigger() {
   if (!beginSettingsRead()) return;
   const auto defaults = eepromGetDefaultValues();
-  if (!eepromWrite(defaults)) return lcdShowPopup("Reset failed");
+  if (!eepromWrite(defaults)) return lcdShowPopup("Reset failed", lcd::Notice::Settings);
   applySettings(defaults);
   lcdUploadCfg(runningCfg);
-  lcdShowPopup("Update successful!");
+  lcdShowPopup("Update successful!", lcd::Notice::Settings);
 }
 
-static void switchProfile(const eepromValues_t& stored) {
+static void switchProfile(bool loadDefaults) {
   if (!beginSettingsRead()) return;
   uint8_t index;
   if (!lcdGetSelectedProfile(index)) return lcdShowPopup("Invalid profile");
+  auto stored = loadDefaults ? eepromGetDefaultValues() : eepromGetCurrentValues();
+  bool saved = true;
+  if (!loadDefaults && stored.activeProfile != index) {
+    // Remember the slot without committing unrelated edits in runningCfg.
+    stored.activeProfile = index;
+    saved = eepromSaveIfChanged(stored);
+  }
   runningCfg.activeProfile = index;
   runningCfg.profiles[index] = stored.profiles[index];
   updateProfilerPhases();
   lcdUploadProfile(runningCfg);
+  if (!saved) return lcdShowPopup("Choice not saved", lcd::Notice::Settings);
   lcdShowPopup("Profile loaded!");
 }
 
 void lcdLoadDefaultProfileTrigger() {
-  switchProfile(eepromGetDefaultValues());
+  switchProfile(true);
 }
 
 void lcdQuickProfileSwitch() {
-  switchProfile(eepromGetCurrentValues());
+  switchProfile(false);
 }
 
 void lcdRefreshElementsTrigger() {
   if (!beginSettingsRead()) return;
-  auto& active = ACTIVE_PROFILE(runningCfg);
-  bool ok = false;
-  switch (lcdCurrentPageId) {
-    case NextionPage::BrewPreinfusion:
-      ok = lcdGetPreinfusionFlowState(active.preinfusionFlowState);
-      break;
-    case NextionPage::BrewProfiling:
-      ok = lcdGetProfileFlowState(active.mfProfileState);
-      break;
-    case NextionPage::BrewTransitionProfile:
-      ok = lcdGetTransitionFlowState(active.tpType);
-      break;
-    default:
-      return;
-  }
-  if (!ok) return lcdShowPopup("Invalid setting");
+  if (!lcdSwitchMode(runningCfg)) return lcdShowPopup("Invalid setting");
   uploadPageCfg(runningCfg, systemState);
   updateProfilerPhases();
 }
 
 void lcdScalesTareTrigger() {
-  currentState.shotWeight = currentState.weight = 0.f;
-  currentState.weightFlow = currentState.smoothedWeightFlow = 0.f;
-  predictiveWeight.reset();
+  if (!brewActive) {
+    predictiveWeight.reset();
+  } else if (selectedOperationalMode != OPERATION_MODES::OPMODE_descale &&
+             selectedOperationalMode != OPERATION_MODES::OPMODE_flush) {
+    predictiveWeight.captureBeforeTare(getAndResetClickCounter(), currentState.smoothedPressure);
+  }
+  predictiveWeight.tare(currentState);
 }
 
 void lcdBrewGraphScalesTareTrigger() {
   lcdScalesTareTrigger();
-  predictiveWeight.setIsForceStarted(true);
+  predictiveWeight.forceStart();
 }
 
 void lcdHomeScreenScalesTrigger() {
@@ -584,7 +618,6 @@ void lcdHomeScreenScalesTrigger() {
 
 static void startBrew(uint32_t now) {
   brewingTimer = flowTimer = now;
-  brewActive = true;
   manualFlowReceived = false;
   lcdResetManualFlow();
   backflush = Backflush{};
@@ -594,6 +627,7 @@ static void startBrew(uint32_t now) {
   currentState.pumpFlowChangeSpeed = currentState.pumpClicks = 0.f;
   currentState.waterPumped = 0.f;
   lcdScalesTareTrigger();
+  brewActive = true;
   resetPumpPressureControl();
   temperatureControlReset();
   preinfusionStart.reset(ACTIVE_PROFILE(runningCfg));
@@ -712,6 +746,7 @@ static void modeSelect(uint32_t now) {
 
 void loop() {
   watchdogReload();
+  temperatureTrace.transmit(USART_DEBUG);
   sensorReadSwitches();
   lcdListen();
   if (lcdConsumeUserActivity()) inactivityTracker.noteActivity(millis());
@@ -720,7 +755,10 @@ void loop() {
   const uint32_t now = millis();
   const bool switched = anySwitchOn();
   // Contact bounce must not rearm a stopped shot. Turning off remains immediate.
-  if (switchesOffTimer.expired(!switched, now, SWITCH_RELEASE_MS)) releaseRequired = nullptr;
+  if (switchesOffTimer.expired(!switched, now, SWITCH_RELEASE_MS)) {
+    releaseRequired = nullptr;
+    temperatureFault = nullptr;
+  }
   // Both switches request hot water. Releasing just one must never start
   // a fresh extraction or steam cycle with the other switch still held.
   if (waterTimer.active() && !currentState.hotWaterSwitchState && switched)

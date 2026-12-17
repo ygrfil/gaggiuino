@@ -2,6 +2,7 @@
 #include <FlashStorage_STM32.h>
 #include "eeprom_metadata.h"
 #include "default_profiles.h"
+#include "settings_backup.h"
 #include "../log.h"
 
 bool (*legacyEepromDataLoaders[EEPROM_DATA_VERSION])(eepromValues_t &);
@@ -23,12 +24,17 @@ bool eepromWrite(const eepromValues_t &values) {
   record.timestamp = millis();
   record.values = values;
   record.checksum = eepromCrc(record);
+  eepromMetadata_t saved;
+  EEPROM.get(0, saved);
+  if (eepromRecordValid(saved) && !settings_backup::preserve(saved)) {
+    LOG_ERROR("Settings backup failed");
+    return false;
+  }
   EEPROM.put(0, record);
 
   // FlashStorage_STM32::put returns the input even on a programming failure.
   // Refresh its cache from flash before verifying the write.
   eeprom_buffer_fill();
-  eepromMetadata_t saved;
   EEPROM.get(0, saved);
   if (std::memcmp(&saved, &record, sizeof(record)) != 0) {
     LOG_ERROR("EEPROM verification failed");
@@ -41,15 +47,18 @@ bool eepromWrite(const eepromValues_t &values) {
 void eepromInit() {
   eepromMetadata_t record;
   EEPROM.get(0, record);
-  if (eepromRecordValid(record)) {
+  if (eepromRecordValid(record) || settings_backup::load(record)) {
     currentValues = record.values;
+    // A valid v14 record stays read-only at boot. The next explicit save
+    // persists the corrected exits along with the user's settings.
+    updateManualSoaks(currentValues);
     if (record.version == EEPROM_DATA_VERSION) return;
     migrateStockProfilesV13(currentValues);
   } else {
     LOG_INFO("Applying defaults for EEPROM version %d", record.version);
     currentValues = getEepromDefaults();
   }
-  eepromWrite(currentValues);
+  if (!eepromWrite(currentValues)) LOG_ERROR("Boot settings not persisted");
 }
 
 eepromValues_t eepromGetCurrentValues() {

@@ -5,7 +5,7 @@
 # Ownership
 
 - Test helper headers and implementation files live here.
-- `gen2_comparison.cpp.in` simulates the Gen 2 ADC and fill inputs. Keep its output commands inert and its build separate from board firmware.
+- `gen2_comparison.cpp.in` simulates the Gen 2 ADC and fill inputs. Compare first pump time and completion separately. Late Home intentionally starts a cold fill where Gen 2 skipped it. Keep its output commands inert and its build separate from board firmware.
 
 # Local Contracts
 
@@ -23,4 +23,4 @@
 
 # Child DOX Index
 
-- No child DOX files.
+- `replay/AGENTS.md` owns the desktop operating-loop fixture and its dedicated device mocks.

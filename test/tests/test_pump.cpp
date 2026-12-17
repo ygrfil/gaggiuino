@@ -67,10 +67,12 @@ void test_light_roast_preinfusion_respects_raw_pressure_before_filter_catches_up
   sample.pressure = 1.f;
   setPumpFlow(light.preinfusionFlowVol, light.preinfusionFlowPressureTarget, sample);
   TEST_ASSERT_GREATER_THAN(0, pump.lastValue);
+  TEST_ASSERT_EQUAL_UINT8(pump.lastValue, pumpCommand());
 
   sample.pressure = light.preinfusionFlowPressureTarget;
   setPumpFlow(light.preinfusionFlowVol, light.preinfusionFlowPressureTarget, sample);
   TEST_ASSERT_EQUAL(0, pump.lastValue);
+  TEST_ASSERT_EQUAL_UINT8(0, pumpCommand());
   ArduinoFakeReset();
 }
 

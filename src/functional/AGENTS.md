@@ -11,10 +11,12 @@
 
 # Local Contracts
 
-- Count calibrated pulse volume once per sample. Keep smoothed flow out of accumulated shot weight. Manual flow bypasses profile-specific preinfusion and pressure-phase gates.
+- Collect pump pulses at pressure samples using filtered pressure and at each flow boundary. Divide the summed volume by elapsed time for the 50 ms flow update. Keep smoothed flow out of shot totals.
+- Tare settles volume without restarting the 50 ms flow timer. Include any clicks drained by tare in the original rate window at the next normal sample pressure.
+- Count pending extraction pulses once before ending a shot or taring. Preserve total pumped water through tare and exclude maintenance cycles. Manual flow bypasses profile-specific preinfusion and pressure-phase gates.
 - For pressure-triggered preinfusion, wait for an initially high reading to fall before accepting a new rise. Keep the original deadline. Track pressure peaks between flow samples and compare flow changes across pulse-bearing samples.
 - Exclude lockout and standby from idle pressure-release timing. Preserve a failed release until pressure drops.
-- Use Gen 2 fill timing from startup. Start at 3 s, accept filtered changes strictly between −0.001 and +0.02 bar after 4 s, and complete at 8 s even without a rise. Stop outputs on completion.
+- Skip startup fill above 85 °C. Otherwise start at 35% on the first eligible Home loop with switches off at or after 3 s. Measure from the first pump command even when Home is late. After 1 s accept filtered changes strictly between −0.001 and +0.02 bar. Complete at 5 s even without a rise. Stop outputs on completion.
 - Allow one pause for an ADC configuration or format fault during cold fill. Require 250 ms of fresh samples with outputs off before resuming. Keep the original deadline. Cancellation or an unresolved fault still blocks operation.
 - During startup, reaching `MAX_BREW_PRESSURE_BAR` on either pressure reading blocks startup and interrupts any active fill.
 - Outside a paused fill, require three seconds of fresh readings after ADC reinitialization or startup pressure limit. Time recovery from the first completed valid sample. Keep outputs off and reset the interval on a fault, stale sample or switch activation.

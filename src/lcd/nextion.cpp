@@ -21,6 +21,11 @@ int lastTimerState = -1;
 int lastBrewSeconds = -1;
 uint32_t lastUptime = UINT32_MAX;
 
+// Both preinfusion modes share one soak-time field on the screen.
+void uploadSoakTime(const eepromValues_t::profile_t &profile) {
+  myNex.writeNum("sk.skTime.val", profile.preinfusionFlowState ? profile.soakTimeFlow : profile.soakTimePressure);
+}
+
 void displayRestarted() {
   ready = false;
   syncRequired = false;
@@ -160,6 +165,7 @@ void lcdListen(void) {
     myNex.writeStr("sendme"); // MCU-only resets can miss the LCD startup notification.
     lastProbe = now;
   }
+  if (ready) lcdShowPopup(nullptr);
   if (!receiveFrame()) return;
   switch (frame.bytes[0]) {
     case 0x88:
@@ -205,6 +211,21 @@ bool lcdConsumeUserActivity(void) {
   return hadActivity;
 }
 
+// The Home timer only paints the selected button. Mirror the original HMI's
+// tap colors without simulating a click (which would send another trigger).
+void lcdHighlightProfile(uint8_t index) {
+  for (uint8_t i = 0; i < MAX_PROFILES; ++i) {
+    const String button = String("qPf") + (i + 1);
+    if (i == index) {
+      myNex.writeStr(button + ".bco=" + button + ".bco2");
+      myNex.writeStr(button + ".pco=" + button + ".pco2");
+    } else {
+      myNex.writeStr(button + ".bco=16938");
+      myNex.writeStr(button + ".pco=65535");
+    }
+  }
+}
+
 void lcdUploadProfile(eepromValues_t &eepromCurrentValues) {
   // Highlight the active profile
   myNex.writeNum("pId", eepromCurrentValues.activeProfile + 1  /* 1-offset in nextion */);
@@ -234,10 +255,7 @@ void lcdUploadProfile(eepromValues_t &eepromCurrentValues) {
   // SOAK
   myNex.writeNum("skState", ACTIVE_PROFILE(eepromCurrentValues).soakState);
 
-  if(ACTIVE_PROFILE(eepromCurrentValues).preinfusionFlowState == 0)
-    myNex.writeNum("sk.skTime.val", ACTIVE_PROFILE(eepromCurrentValues).soakTimePressure);
-  else
-    myNex.writeNum("sk.skTime.val", ACTIVE_PROFILE(eepromCurrentValues).soakTimeFlow);
+  uploadSoakTime(ACTIVE_PROFILE(eepromCurrentValues));
 
   myNex.writeNum("sk.skBar.val", ACTIVE_PROFILE(eepromCurrentValues).soakKeepPressure * 10.f);
   myNex.writeNum("sk.skFlow.val", ACTIVE_PROFILE(eepromCurrentValues).soakKeepFlow * 10.f);
@@ -314,7 +332,7 @@ void lcdUploadCfg(eepromValues_t &eepromCurrentValues) {
   myNex.writeNum("sP.n1.val", eepromCurrentValues.lcdSleep);
   myNex.writeNum("sP.lc1.val", eepromCurrentValues.scalesF1);
   myNex.writeNum("sP.lc2.val", eepromCurrentValues.scalesF2);
-  myNex.writeNum("sP.pump_zero.val", eepromCurrentValues.pumpFlowAtZero * 10000.f);
+  myNex.writeNum("sP.pump_zero.val", lcd::pumpCalibrationUnits(eepromCurrentValues.pumpFlowAtZero));
   myNex.writeNum("warmupState", eepromCurrentValues.warmupState);
 
   // Led
@@ -354,14 +372,12 @@ void uploadPageCfg(eepromValues_t &eepromCurrentValues, SystemState &sys) {
       myNex.writeNum("pi.piPumped.val", ACTIVE_PROFILE(eepromCurrentValues).preinfusionFilled);
       myNex.writeNum("piRPressure", ACTIVE_PROFILE(eepromCurrentValues).preinfusionPressureAbove);
       myNex.writeNum("pi.piAbove.val", ACTIVE_PROFILE(eepromCurrentValues).preinfusionWeightAbove * 10.f);
+      uploadSoakTime(ACTIVE_PROFILE(eepromCurrentValues));
       break;
     case NextionPage::BrewSoak:
       myNex.writeNum("skState", ACTIVE_PROFILE(eepromCurrentValues).soakState);
 
-      if(ACTIVE_PROFILE(eepromCurrentValues).preinfusionFlowState == 0)
-        myNex.writeNum("sk.skTime.val", ACTIVE_PROFILE(eepromCurrentValues).soakTimePressure);
-      else
-        myNex.writeNum("sk.skTime.val", ACTIVE_PROFILE(eepromCurrentValues).soakTimeFlow);
+      uploadSoakTime(ACTIVE_PROFILE(eepromCurrentValues));
 
       myNex.writeNum("sk.skBar.val", ACTIVE_PROFILE(eepromCurrentValues).soakKeepPressure * 10.f);
       myNex.writeNum("sk.skFlow.val", ACTIVE_PROFILE(eepromCurrentValues).soakKeepFlow * 10.f);
@@ -420,9 +436,9 @@ void uploadPageCfg(eepromValues_t &eepromCurrentValues, SystemState &sys) {
 }
 
 namespace {
-void lcdFetchPreinfusion(SettingsReader &read, eepromValues_t::profile_t &profile) {
+void lcdFetchPreinfusion(SettingsReader &read, eepromValues_t::profile_t &profile, bool keepMode = false) {
   profile.preinfusionState = read.number("piState", 1);
-  profile.preinfusionFlowState = read.number("piFlowState", 1);
+  if (!keepMode) profile.preinfusionFlowState = read.number("piFlowState", 1);
 
   if(profile.preinfusionFlowState == 0) {
     profile.preinfusionSec = read.number("pi.piTime.val");
@@ -458,10 +474,10 @@ void lcdFetchSoak(SettingsReader &read, eepromValues_t::profile_t &profile) {
   profile.preinfusionRampSlope = read.number("skCrv");
 }
 
-void lcdFetchBrewProfile(SettingsReader &read, eepromValues_t::profile_t &profile) {
+void lcdFetchBrewProfile(SettingsReader &read, eepromValues_t::profile_t &profile, bool keepMode = false) {
   // PROFILING
   profile.profilingState = read.number("ppState", 1);
-  profile.mfProfileState = read.number("ppType", 1);
+  if (!keepMode) profile.mfProfileState = read.number("ppType", 1);
 
   if(profile.mfProfileState == 0) {
     profile.mpProfilingStart = read.number("pf.pStart.val") / 10.f;
@@ -478,9 +494,9 @@ void lcdFetchBrewProfile(SettingsReader &read, eepromValues_t::profile_t &profil
   }
 }
 
-void lcdFetchTransitionProfile(SettingsReader &read, eepromValues_t::profile_t &profile) {
+void lcdFetchTransitionProfile(SettingsReader &read, eepromValues_t::profile_t &profile, bool keepMode = false) {
   profile.tpState = read.number("paState", 1);
-  profile.tpType = read.number("paType", 1);
+  if (!keepMode) profile.tpType = read.number("paType", 1);
 
   if(profile.tpType == 0) {
     profile.tpProfilingStart = read.number("tp.tStart.val") / 10.f;
@@ -536,13 +552,6 @@ void lcdFetchSystem(SettingsReader &read, eepromValues_t &settings) {
   settings.pumpFlowAtZero = read.number("sP.pump_zero.val") / 10000.f;
 }
 
-bool readToggle(const char *key, bool &state) {
-  SettingsReader read;
-  const auto number = read.number(key, 1);
-  if (!read.ok) return false;
-  state = number != 0;
-  return true;
-}
 }
 
 bool lcdFetchCurrentProfile(eepromValues_t &settings) {
@@ -618,16 +627,29 @@ bool lcdGetSelectedProfile(uint8_t &profile) {
   return true;
 }
 
-bool lcdGetPreinfusionFlowState(bool &state) {
-  return readToggle("piFlowState", state);
-}
-
-bool lcdGetProfileFlowState(bool &state) {
-  return readToggle("ppType", state);
-}
-
-bool lcdGetTransitionFlowState(bool &state) {
-  return readToggle("paType", state);
+bool lcdSwitchMode(eepromValues_t &settings) {
+  // Trigger 6 changes the selector, but the numeric fields still represent
+  // the outgoing mode. Capture them before uploading the incoming values.
+  auto candidate = settings;
+  auto& profile = ACTIVE_PROFILE(candidate);
+  SettingsReader read;
+  switch (lcdCurrentPageId) {
+    case NextionPage::BrewPreinfusion:
+      lcdFetchPreinfusion(read, profile, true);
+      profile.preinfusionFlowState = read.number("piFlowState", 1);
+      break;
+    case NextionPage::BrewProfiling:
+      lcdFetchBrewProfile(read, profile, true);
+      profile.mfProfileState = read.number("ppType", 1);
+      break;
+    case NextionPage::BrewTransitionProfile:
+      lcdFetchTransitionProfile(read, profile, true);
+      profile.tpType = read.number("paType", 1);
+      break;
+    default:
+      return false;
+  }
+  return read.commit(settings, candidate);
 }
 
 bool lcdGetManualFlowVol(int &tenths) {
@@ -690,12 +712,11 @@ void lcdShowDebug(int val1, int val2) {
   myNex.writeNum("debug2",val2);
 }
 
-void lcdShowPopup(const char *msg) {
-  static unsigned int timer;
-  if (millis() - timer > 1150) {
-    myNex.writeStr("popupMSG.t0.txt", msg);
+void lcdShowPopup(const char *msg, lcd::Notice kind) {
+  static lcd::PopupQueue queue;
+  if (const char* text = queue.next(millis(), msg, kind)) {
+    myNex.writeStr("popupMSG.t0.txt", text);
     myNex.writeStr("page popupMSG");
-    timer = millis();
   }
 }
 

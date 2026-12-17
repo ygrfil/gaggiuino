@@ -11,6 +11,7 @@
 
 # Local Contracts
 
+- Run the operating and both diagnostic builds, SHA-256 reporting, native tests, desktop comparisons, Clang analysis and USB capture tests for main and pull requests. Fetch history for the Gen 2 reference.
 - Keep workflow branch names, PlatformIO environments, and build commands aligned with `platformio.ini`.
 - Do not add secrets, tokens, machine-local paths, or user-specific settings to workflow files.
 - Treat workflow changes as repository behavior changes and update this doc when CI responsibilities change.
