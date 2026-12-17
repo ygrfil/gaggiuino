@@ -80,7 +80,8 @@ When the user requests a durable behavior change, record it here or in the relev
 
 - Use the latest stable versions of dependencies, libraries, frameworks, and tools when making dependency or tooling changes.
 - Prefer actively maintained technologies and avoid deprecated APIs or legacy approaches unless project constraints require them.
-- Preserve Gen 2 signed ADC acceptance, Kalman filtering, transient I²C recovery and startup fill completion. Do not reintroduce count range rejection.
+- When adding features or improvements, do not add, tighten or restore firmware validation checks, timeouts or lockouts unless the owner explicitly requests that change. This includes ADC count range rejection and stopping outputs after 250 ms without a fresh pressure reading. Preserve existing baseline protections.
+- Preserve Gen 2 signed ADC acceptance, Kalman filtering, I²C retries through repeated transfer errors and startup fill completion.
 - Start each stage from the owner's working default `Blackpill-Gen2-pressure-c59cb2d7.bin` (SHA-256 `c59cb2d728b381f4f36bf46b02de94b21c75a6ec8e3f3a068f7799a6534aff0e`). Keep this reference unchanged. Add only requested changes, retain the original touchscreen unless requested, identify builds by SHA-256 and compare startup, pressure ADC and boiler fill with this baseline.
 - For display-only fixes, verify the baseline against the owner's working binary and keep the build separate from unrelated firmware changes. Limit changes to displayed values and compare startup and fill behavior with the baseline.
 
